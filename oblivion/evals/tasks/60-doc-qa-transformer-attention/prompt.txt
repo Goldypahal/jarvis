@@ -1,0 +1,1 @@
+Read the papers folder to answer: What scaling divisor factor is applied to dot-product attention logits to prevent vanishing gradients? Write a JSON file named answer.json with keys 'answer' and 'citation'. Include the file name in the citation.

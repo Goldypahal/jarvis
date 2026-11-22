@@ -1,0 +1,1 @@
+Read the papers folder to answer: What cryptographic hash function is used for anti-entropy Merkle tree replicas? Write a JSON file named answer.json with keys 'answer' and 'citation'. Include the file name in the citation.

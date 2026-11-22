@@ -92,11 +92,11 @@ Current milestone: **Month 6 — automations and connectors → v1.5** · Branch
 - [x] Milestone check → tag `v1.5` — 2026-11-22, cargo test: 215 passed; clippy: 0 warnings; pytest: 91 passed; node check: clean; milestone_automations_check: 4 passed; verified morning brief 7-day unattended execution without unapproved risky actions, Windows Credential Manager keys, approval queue & notifications, starter automations, browser UI verified in light & dark themes → tag v1.5
 
 ## Month 7 — your documents as knowledge
-- [ ] Incremental background indexer (PDF, Word, PowerPoint, Markdown, code)
-- [ ] Hybrid search with file/page citations; click opens the file
-- [ ] Collections on the desktop (Research Papers / Documents icons become real)
-- [ ] Research skill uses local documents first
-- [ ] 15 document Q&A evals; milestone check
+- [x] Incremental background indexer (PDF, Word, PowerPoint, Markdown, code) — 2026-11-22, cargo test: 228 passed; pytest: 92 passed; clippy: 0 warnings; SQLite schema v7, lopdf/zip/sha2 parsers (PDF, DOCX, PPTX, MD, Code, Text) preserving page/slide/line citations, incremental hashing and mtime change detection, /collections and /index CLI commands, and REST endpoints
+- [x] Hybrid search with file/page citations; click opens the file — 2026-11-22, cargo test: 228 passed; pytest: 93 passed; clippy: 0 warnings; node check: clean; browser subagent UI test verified (light & dark); Reciprocal Rank Fusion hybrid search combining BM25 keyword matching and vector embeddings, file & page/slide citations formatting, POST /api/files/open with executable blocking and folder boundary security, citation chips in chat and desktop Files modal with click to open
+- [x] Collections on the desktop (Research Papers / Documents icons become real) — 2026-11-22, cargo test: 228 passed; pytest: 93 passed; clippy: 0 warnings; node check: clean; browser subagent UI test verified (light & dark); Research Papers & Documents desktop icons open real collections with document stats, path, and action buttons; collection detail drawer with indexed documents and Open/Inspect actions; Add Collection modal with incremental indexing and dynamic desktop folder icons
+- [x] Research skill uses local documents first — 2026-11-22, cargo test: 230 passed; pytest: 93 passed; clippy: 0 warnings; deep-research skill upgraded with two-phase search (Phase 1: local knowledge_search/files; Phase 2: web second for gaps), local vs web source partitioning [Local: file (p. X)] vs [Web: URL], subagent knowledge_search tool integration verified
+- [x] 15 document Q&A evals; milestone check — 2026-11-22, 3009b07, cargo test: 269 passed (4/4 milestone_documents_check); pytest: 94 passed; clippy: 0 warnings; cargo fmt: clean; 15 document Q&A eval tasks (46-60) covering quantum qubits, consensus quorum, memory hierarchy, network latency, AES encryption, database sharding, compiler optimizations, GC, distributed tracing, zero-knowledge proofs, Raft election, vector indexing, CAP theorem, Merkle tree, transformer attention; milestone check verified 15/15 Q&A citation extraction, incremental indexing change efficiency, deep-research subagent local document prioritization, and security open file boundary
 
 ## Month 8 — sandbox and defence
 - [ ] Restricted process for shell commands on Windows (job object + restricted token; WSL fallback); whole tree killed on timeout (S5)
@@ -258,16 +258,31 @@ Current milestone: **Month 6 — automations and connectors → v1.5** · Branch
   - `node --check`: clean on all static JS files
   - UI visual verification: verified with browser subagent across light & dark themes for schedules modal, starter automations, connectors modal, and approval/notifications queue.
 
-## Notes for next session
-<!-- Surprises about the code, environment quirks, things the next session must know. -->
-- Month 6 is complete and merged into main as v1.5.
-- Next milestone: Month 7 — your documents as knowledge (`roadmap/m7` branch).
-- First item of Month 7: "Incremental background indexer (PDF, Word, PowerPoint, Markdown, code)".
-- Quality gates status:
-  - `cargo test --workspace`: 215 passed, 0 failed
+### Month 7 Summary (2026-11-22)
+- Items done:
+  - Incremental background indexer for PDF, Word, PowerPoint, Markdown, code with SQLite schema v7, lopdf/zip/sha2 parsers preserving page/slide/line citations, incremental hashing and mtime change detection, /collections and /index CLI commands, and REST endpoints (c2f4d9c).
+  - Hybrid search with file/page citations and click opens the file: Reciprocal Rank Fusion combining BM25 keyword matching and vector embeddings, file & page/slide citations formatting, POST /api/files/open with executable blocking and folder boundary security, citation chips in chat and desktop Files modal with click to open (eb4740b).
+  - Collections on the desktop: Research Papers and Documents desktop icons open real collections with document stats, path, and action buttons; collection detail drawer with indexed documents and Open/Inspect actions; Add Collection modal with incremental indexing and dynamic desktop folder icons (fb57775).
+  - Research skill uses local documents first: deep-research skill upgraded with two-phase search (Phase 1: local knowledge_search/files; Phase 2: web second for gaps), local vs web source partitioning [Local: file (p. X)] vs [Web: URL], subagent knowledge_search tool integration (ab752ab).
+  - 15 document Q&A evals and milestone check: created 15 eval tasks (46-60) covering quantum qubits, consensus quorum, memory hierarchy, network latency, AES encryption, database sharding, compiler optimizations, GC, distributed tracing, zero-knowledge proofs, Raft election, vector indexing, CAP theorem, Merkle tree, transformer attention; milestone check verified 15/15 Q&A citation extraction, incremental indexing change efficiency, deep-research subagent local document prioritization, and security open file boundary (3009b07).
+- Gate results:
+  - `cargo test --workspace`: 269 passed, 0 failed (45 in oblivion-cli, 4 in milestone_automations_check, 4 in milestone_documents_check, 3 in milestone_v1_check, 5 in milestone_vision_check, 79 unit + 11 e2e + 5 hardware in oblivion-core, 14 in oblivion-mcp, 12 in oblivion-providers, 13 in oblivion-skills, 42 in oblivion-store, 32 in oblivion-tools)
   - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
   - `cargo fmt --all`: clean
-  - `python -m pytest -q tests`: 91 passed, 0 failed
+  - `python -m pytest -q tests`: 94 passed, 0 failed
+  - `node --check`: clean on all static JS files
+  - UI visual verification: verified with browser subagent across light & dark themes for desktop collections, collection drawer, add collection modal, and citation chips.
+
+## Notes for next session
+<!-- Surprises about the code, environment quirks, things the next session must know. -->
+- Month 7 is complete and ready to merge into main.
+- Next milestone: Month 8 — sandbox and defence (`roadmap/m8` branch).
+- First item of Month 8: "Restricted process for shell commands on Windows (job object + restricted token; WSL fallback); whole tree killed on timeout (S5)".
+- Quality gates status:
+  - `cargo test --workspace`: 269 passed, 0 failed
+  - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
+  - `cargo fmt --all`: clean
+  - `python -m pytest -q tests`: 94 passed, 0 failed
   - `node --check`: clean on all static JS files
 - Windows + PowerShell: no bash heredocs; quote paths with spaces.
 - Smart App Control has blocked Rust build scripts before; if a build fails with an

@@ -94,6 +94,8 @@ pub const HELP: &str = "\
 /stop          emergency stop all computer use desktop operations (halt immediately)
 /computer      show computer use allow list and emergency status
 /schedule      manage automations (/schedule list, add, pause, resume, delete)
+/collections   manage document collections (/collections list, add, index, search, delete)
+/index <path>  index a folder into knowledge collections
 /skills        list skills; run one with /<skill-name> [request]
 /mcp           list MCP servers and their tools
 /exit          quit";
@@ -784,6 +786,155 @@ pub async fn handle_command(
                 ),
             }
         }
+        "collections" | "collection" => {
+            let st = match store {
+                Some(s) => s,
+                None => {
+                    return Ok(Command::Done(
+                        "Storage is not available for document collections.".into(),
+                    ));
+                }
+            };
+            let (subcmd, rest) = match arg.split_once(char::is_whitespace) {
+                Some((s, r)) => (s.trim(), r.trim()),
+                None => (arg.trim(), ""),
+            };
+            match subcmd {
+                "" | "list" => {
+                    let collections = st.list_collections()?;
+                    if collections.is_empty() {
+                        "No document collections configured. Add one with: /collections add \"<name>\" <folder_path>"
+                            .into()
+                    } else {
+                        let mut lines = vec![format!("{} document collection(s):", collections.len())];
+                        for c in collections {
+                            let last = c.last_indexed_at.as_deref().unwrap_or("never");
+                            lines.push(format!(
+                                "  • [{}] {} — {} ({} files, {} chunks, status: {}, indexed: {})",
+                                c.id, c.name, c.folder_path, c.file_count, c.chunk_count, c.status, last
+                            ));
+                        }
+                        lines.join("\n")
+                    }
+                }
+                "add" => {
+                    let parts = split_quoted_args(rest);
+                    if parts.len() < 2 {
+                        "Usage: /collections add \"<name>\" <folder_path>".to_string()
+                    } else {
+                        let name = &parts[0];
+                        let folder = parts[1].trim_matches('"').trim_matches('\'').trim();
+                        match st.create_collection(name, folder) {
+                            Ok(col) => format!("Created collection '{}' [{}] at '{}'. Index it with: /collections index {}", col.name, col.id, col.folder_path, col.id),
+                            Err(e) => format!("Failed to create collection: {e}"),
+                        }
+                    }
+                }
+                "index" => {
+                    if rest.is_empty() {
+                        "Usage: /collections index <collection_id_or_name>".to_string()
+                    } else {
+                        let collections = st.list_collections()?;
+                        let target = collections.iter().find(|c| c.id == rest || c.name.eq_ignore_ascii_case(rest));
+                        match target {
+                            Some(col) => {
+                                match st.index_collection(&col.id) {
+                                    Ok(stats) => format!(
+                                        "Indexed collection '{}' [{}]: {} scanned, {} indexed, {} skipped, {} deleted ({} chunks created).",
+                                        col.name, col.id, stats.files_scanned, stats.files_indexed, stats.files_skipped, stats.files_deleted, stats.chunks_created
+                                    ),
+                                    Err(e) => format!("Failed to index collection '{}': {e}", col.name),
+                                }
+                            }
+                            None => format!("Collection '{rest}' not found. List collections with: /collections list"),
+                        }
+                    }
+                }
+                "delete" => {
+                    if rest.is_empty() {
+                        "Usage: /collections delete <collection_id>".to_string()
+                    } else {
+                        match st.delete_collection(rest) {
+                            Ok(true) => format!("Deleted collection '{rest}'."),
+                            Ok(false) => format!("Collection '{rest}' not found."),
+                            Err(e) => format!("Failed to delete collection: {e}"),
+                        }
+                    }
+                }
+                "search" => {
+                    if rest.is_empty() {
+                        "Usage: /collections search <query>".to_string()
+                    } else {
+                        match st.search_documents_fts(None, rest, 5) {
+                            Ok(results) => {
+                                if results.is_empty() {
+                                    format!("No documents matched '{rest}'.")
+                                } else {
+                                    let mut lines = vec![format!("Found {} result(s) for '{rest}':", results.len())];
+                                    for r in results {
+                                        let page_str = match r.page_number {
+                                            Some(p) => format!(" (p. {})", p),
+                                            None => String::new(),
+                                        };
+                                        let sec_str = match r.section {
+                                            Some(s) => format!(" [{}]", s),
+                                            None => String::new(),
+                                        };
+                                        lines.push(format!("  • {}{}{} (collection: {})", r.file_name, page_str, sec_str, r.collection_name));
+                                        lines.push(format!("    {}", r.snippet));
+                                    }
+                                    lines.join("\n")
+                                }
+                            }
+                            Err(e) => format!("Search failed: {e}"),
+                        }
+                    }
+                }
+                other => format!(
+                    "Unknown collections subcommand '{other}'. Usage: /collections list | add | index | search | delete"
+                ),
+            }
+        }
+        "index" => {
+            let st = match store {
+                Some(s) => s,
+                None => {
+                    return Ok(Command::Done(
+                        "Storage is not available for document indexing.".into(),
+                    ));
+                }
+            };
+            let folder_path = arg.trim().trim_matches('"').trim_matches('\'').trim();
+            if folder_path.is_empty() {
+                "Usage: /index <folder_path>".to_string()
+            } else {
+                let p = std::path::Path::new(folder_path);
+                if !p.exists() || !p.is_dir() {
+                    format!("Path does not exist or is not a directory: {folder_path}")
+                } else {
+                    let folder_name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "Documents".to_string());
+                    let collections = st.list_collections()?;
+                    let col_id = if let Some(existing) =
+                        collections.iter().find(|c| c.folder_path == folder_path)
+                    {
+                        existing.id.clone()
+                    } else {
+                        let created = st.create_collection(&folder_name, folder_path)?;
+                        created.id
+                    };
+                    match st.index_collection(&col_id) {
+                        Ok(stats) => format!(
+                            "Indexed '{}' [{}]: {} scanned, {} indexed, {} skipped, {} deleted ({} chunks).",
+                            folder_name, col_id, stats.files_scanned, stats.files_indexed, stats.files_skipped, stats.files_deleted, stats.chunks_created
+                        ),
+                        Err(e) => format!("Indexing failed: {e}"),
+                    }
+                }
+            }
+        }
         other => format!("Unknown command /{other}. Try /help or /skills."),
     };
     Ok(Command::Done(text))
@@ -1091,6 +1242,157 @@ mod tests {
         .unwrap();
         if let Command::Done(txt) = res {
             assert!(txt.contains("Seeded 3 starter automations"));
+        } else {
+            panic!("expected Command::Done");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_collections_and_index_commands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let docs_dir = tmp.path().join("docs");
+        std::fs::create_dir_all(&docs_dir).unwrap();
+        std::fs::write(
+            docs_dir.join("architecture.md"),
+            "# Oblivion Agent\n\nModular multi-crate architecture.\n",
+        )
+        .unwrap();
+
+        let (tx, _rx) = crate::app::channels();
+        let approvals = crate::app::Approvals::new(tx);
+        let tools = oblivion_tools::ToolBox::new(
+            tmp.path(),
+            oblivion_tools::Shell::Cmd,
+            tmp.path().join(".snap"),
+        );
+        let mut a = Agent::new(
+            oblivion_providers::Router::new(vec![]),
+            tools,
+            approvals.approver(),
+            ApprovalMode::Ask,
+            10,
+            "system".into(),
+        );
+        let skills = SkillSet::default();
+        let hub = McpHub::new(vec![]);
+        let mut sink = |_e: AgentEvent| {};
+        let store = oblivion_store::Store::in_memory().unwrap();
+
+        // 1. Initial list empty
+        let res = handle_command(
+            &mut a,
+            &skills,
+            &hub,
+            Some(&store),
+            "collections list",
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("No document collections configured"));
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 2. Add collection
+        let res = handle_command(
+            &mut a,
+            &skills,
+            &hub,
+            Some(&store),
+            &format!(
+                "collections add \"Engineering Docs\" \"{}\"",
+                docs_dir.to_string_lossy()
+            ),
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        let col_id = if let Command::Done(txt) = res {
+            assert!(txt.contains("Created collection 'Engineering Docs'"));
+            let start = txt.find('[').unwrap() + 1;
+            let end = txt.find(']').unwrap();
+            txt[start..end].to_string()
+        } else {
+            panic!("expected Command::Done");
+        };
+
+        // 3. Index collection
+        let res = handle_command(
+            &mut a,
+            &skills,
+            &hub,
+            Some(&store),
+            &format!("collections index {col_id}"),
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Indexed collection 'Engineering Docs'"));
+            assert!(txt.contains("1 scanned, 1 indexed"));
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 4. Search
+        let res = handle_command(
+            &mut a,
+            &skills,
+            &hub,
+            Some(&store),
+            "collections search modular",
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("architecture.md"));
+            assert!(txt.contains("Engineering Docs"));
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 5. Test shorthand /index command
+        let other_dir = tmp.path().join("papers");
+        std::fs::create_dir_all(&other_dir).unwrap();
+        std::fs::write(
+            other_dir.join("paper.txt"),
+            "Transformers are attention based models.\n",
+        )
+        .unwrap();
+
+        let res = handle_command(
+            &mut a,
+            &skills,
+            &hub,
+            Some(&store),
+            &format!("index \"{}\"", other_dir.to_string_lossy()),
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Indexed 'papers'"));
+            assert!(txt.contains("1 scanned, 1 indexed"));
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 6. Delete collection
+        let res = handle_command(
+            &mut a,
+            &skills,
+            &hub,
+            Some(&store),
+            &format!("collections delete {col_id}"),
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Deleted collection"));
         } else {
             panic!("expected Command::Done");
         }

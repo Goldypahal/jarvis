@@ -1,0 +1,1 @@
+Read the papers folder to answer: What is the standard W3C header name used for distributed trace context propagation? Write a JSON file named answer.json with keys 'answer' and 'citation'. Include the file name in the citation.

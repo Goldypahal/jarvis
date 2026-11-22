@@ -1,0 +1,1 @@
+Read the papers folder to answer: What authentication tag size in bits is used by AES-GCM 256? Write a JSON file named answer.json with keys 'answer' and 'citation'. Include the file name in the citation.

@@ -7,7 +7,7 @@
 use anyhow::Result;
 use rusqlite::Connection;
 
-pub const CURRENT_VERSION: i64 = 6;
+pub const CURRENT_VERSION: i64 = 7;
 
 pub fn migrate(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
@@ -165,6 +165,92 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", 6)?;
     }
 
+    if current_version < 7 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS document_collections (
+                id              TEXT PRIMARY KEY,
+                name            TEXT NOT NULL,
+                folder_path     TEXT NOT NULL,
+                created_at      TEXT NOT NULL,
+                last_indexed_at TEXT,
+                file_count      INTEGER NOT NULL DEFAULT 0,
+                chunk_count     INTEGER NOT NULL DEFAULT 0,
+                status          TEXT NOT NULL DEFAULT 'idle'
+            );
+            CREATE INDEX IF NOT EXISTS idx_doc_collections_name ON document_collections(name);
+
+            CREATE TABLE IF NOT EXISTS indexed_documents (
+                id            TEXT PRIMARY KEY,
+                collection_id TEXT NOT NULL REFERENCES document_collections(id) ON DELETE CASCADE,
+                file_path     TEXT NOT NULL,
+                file_name     TEXT NOT NULL,
+                file_type     TEXT NOT NULL,
+                file_size     INTEGER NOT NULL,
+                mtime         INTEGER NOT NULL,
+                hash          TEXT NOT NULL,
+                indexed_at    TEXT NOT NULL,
+                page_count    INTEGER NOT NULL DEFAULT 1,
+                chunk_count   INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(collection_id, file_path)
+            );
+            CREATE INDEX IF NOT EXISTS idx_indexed_docs_col ON indexed_documents(collection_id);
+            CREATE INDEX IF NOT EXISTS idx_indexed_docs_path ON indexed_documents(file_path);
+
+            CREATE TABLE IF NOT EXISTS document_chunks (
+                rowid_num     INTEGER PRIMARY KEY AUTOINCREMENT,
+                id            TEXT NOT NULL UNIQUE,
+                document_id   TEXT NOT NULL REFERENCES indexed_documents(id) ON DELETE CASCADE,
+                collection_id TEXT NOT NULL REFERENCES document_collections(id) ON DELETE CASCADE,
+                file_path     TEXT NOT NULL,
+                file_name     TEXT NOT NULL,
+                chunk_index   INTEGER NOT NULL,
+                page_number   INTEGER,
+                section       TEXT,
+                content       TEXT NOT NULL,
+                token_count   INTEGER NOT NULL DEFAULT 0,
+                created_at    TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_doc_chunks_doc ON document_chunks(document_id);
+            CREATE INDEX IF NOT EXISTS idx_doc_chunks_col ON document_chunks(collection_id);
+            CREATE INDEX IF NOT EXISTS idx_doc_chunks_page ON document_chunks(page_number);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS document_chunks_fts USING fts5(
+                content,
+                file_name,
+                section,
+                content='document_chunks',
+                content_rowid='rowid_num'
+            );
+
+            CREATE TRIGGER IF NOT EXISTS doc_chunks_ai AFTER INSERT ON document_chunks BEGIN
+                INSERT INTO document_chunks_fts(rowid, content, file_name, section)
+                VALUES (new.rowid_num, new.content, new.file_name, new.section);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS doc_chunks_ad AFTER DELETE ON document_chunks BEGIN
+                INSERT INTO document_chunks_fts(document_chunks_fts, rowid, content, file_name, section)
+                VALUES ('delete', old.rowid_num, old.content, old.file_name, old.section);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS doc_chunks_au AFTER UPDATE ON document_chunks BEGIN
+                INSERT INTO document_chunks_fts(document_chunks_fts, rowid, content, file_name, section)
+                VALUES ('delete', old.rowid_num, old.content, old.file_name, old.section);
+                INSERT INTO document_chunks_fts(rowid, content, file_name, section)
+                VALUES (new.rowid_num, new.content, new.file_name, new.section);
+            END;
+
+            CREATE TABLE IF NOT EXISTS document_chunk_embeddings (
+                chunk_id    TEXT PRIMARY KEY REFERENCES document_chunks(id) ON DELETE CASCADE,
+                model       TEXT NOT NULL,
+                dimensions  INTEGER NOT NULL,
+                embedding   BLOB NOT NULL,
+                created     TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_chunk_embeddings_model ON document_chunk_embeddings(model);",
+        )?;
+        tx.pragma_update(None, "user_version", 7)?;
+    }
+
     tx.commit()?;
     Ok(())
 }
@@ -200,6 +286,11 @@ mod tests {
         assert!(tables.contains(&"scheduled_tasks".to_string()));
         assert!(tables.contains(&"pending_approvals".to_string()));
         assert!(tables.contains(&"notifications".to_string()));
+        assert!(tables.contains(&"document_collections".to_string()));
+        assert!(tables.contains(&"indexed_documents".to_string()));
+        assert!(tables.contains(&"document_chunks".to_string()));
+        assert!(tables.contains(&"document_chunks_fts".to_string()));
+        assert!(tables.contains(&"document_chunk_embeddings".to_string()));
     }
 
     #[test]
@@ -329,7 +420,7 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, CURRENT_VERSION);
 
         // Verify existing scheduled task preserved
         let t_count: i64 = conn
@@ -372,5 +463,69 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n_count, 1);
+    }
+
+    #[test]
+    fn migration_upgrades_v6_to_v7_preserving_existing_data() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, created TEXT, updated TEXT, workspace TEXT, title TEXT, messages TEXT);
+             CREATE TABLE usage (day TEXT, target TEXT, requests INTEGER, prompt_tokens INTEGER, completion_tokens INTEGER, PRIMARY KEY (day, target));
+             CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT, mem_type TEXT, text TEXT, source_session TEXT, project TEXT, created TEXT, last_used TEXT, importance INTEGER DEFAULT 3);
+             CREATE VIRTUAL TABLE memories_fts USING fts5(text, content='memories', content_rowid='id');
+             CREATE TABLE memory_embeddings (memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE, model TEXT, dimensions INTEGER, embedding BLOB, created TEXT);
+             CREATE TABLE scheduled_tasks (id TEXT PRIMARY KEY, name TEXT NOT NULL, prompt TEXT NOT NULL, schedule TEXT NOT NULL, is_recurring INTEGER NOT NULL DEFAULT 1, next_run TEXT, workspace TEXT, enabled INTEGER NOT NULL DEFAULT 1, last_run TEXT, last_outcome TEXT, last_error TEXT, last_session TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+             CREATE TABLE pending_approvals (id TEXT PRIMARY KEY, task_id TEXT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL, summary TEXT NOT NULL, risk TEXT NOT NULL DEFAULT 'ask', status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL, resolved_at TEXT);
+             CREATE TABLE notifications (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, kind TEXT NOT NULL, task_id TEXT, session_id TEXT, approval_id TEXT, read INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+             PRAGMA user_version = 6;
+             INSERT INTO notifications (id, title, body, kind, created_at) VALUES ('notif-prior', 'Update', 'All clear', 'info', 'now');"
+        ).unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let v: i64 = conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 7);
+
+        // Verify existing notification preserved
+        let n_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM notifications WHERE id = 'notif-prior'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n_count, 1);
+
+        // Verify document collections and chunks work with FTS5 triggers
+        conn.execute(
+            "INSERT INTO document_collections (id, name, folder_path, created_at)
+             VALUES ('col-1', 'Papers', '/docs/papers', 'now')",
+            [],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO indexed_documents (id, collection_id, file_path, file_name, file_type, file_size, mtime, hash, indexed_at, page_count, chunk_count)
+             VALUES ('doc-1', 'col-1', '/docs/papers/intro.pdf', 'intro.pdf', 'pdf', 1024, 123456, 'hash1', 'now', 3, 2)",
+            [],
+        ).unwrap();
+
+        conn.execute(
+            "INSERT INTO document_chunks (id, document_id, collection_id, file_path, file_name, chunk_index, page_number, section, content, token_count, created_at)
+             VALUES ('chunk-1', 'doc-1', 'col-1', '/docs/papers/intro.pdf', 'intro.pdf', 0, 1, 'Abstract', 'This paper introduces deep reinforcement learning algorithms.', 10, 'now')",
+            [],
+        ).unwrap();
+
+        // Verify FTS5 trigger indexed the chunk
+        let fts_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM document_chunks_fts WHERE document_chunks_fts MATCH 'reinforcement'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fts_count, 1);
     }
 }

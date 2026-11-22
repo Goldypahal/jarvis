@@ -1,0 +1,1 @@
+Read the papers folder to answer: What hash algorithm distributes keys across the 32-bit consistent hashing ring? Write a JSON file named answer.json with keys 'answer' and 'citation'. Include the file name in the citation.
