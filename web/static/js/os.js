@@ -28,6 +28,7 @@
         schedules: "schedulesModal",
         approvals: "approvalsModal",
         connectors: "connectorsModal",
+        review: "reviewModal",
     };
 
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -104,7 +105,7 @@
                 bounce(b);
             }, true);
         });
-        const watched = ["memoryModal", "sessionsModal", "modelsModal", "filesModal", "splitModal", "ob-panel", "schedulesModal", "approvalsModal", "connectorsModal"]
+        const watched = ["memoryModal", "sessionsModal", "modelsModal", "filesModal", "splitModal", "ob-panel", "schedulesModal", "approvalsModal", "connectorsModal", "reviewModal"]
             .map($)
             .filter(Boolean);
         const obs = new MutationObserver(refreshDots);

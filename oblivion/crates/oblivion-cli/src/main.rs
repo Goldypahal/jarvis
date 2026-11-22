@@ -800,6 +800,9 @@ async fn run() -> Result<()> {
         prefer: cfg.routing.subagent.clone(),
     });
     agent.set_rules(rules);
+    if let Ok(wm) = oblivion_core::WorktreeManager::new(&root) {
+        agent.set_worktree_manager(Arc::new(wm));
+    }
     if let Some(id) = &cli.resume {
         agent.resume(store.load_session(id)?);
         println!(
@@ -1181,6 +1184,7 @@ async fn run_web(
     if opts.offline {
         routing_cfg.offline = true;
     }
+    let worktree_manager = worker.agent.worktree_manager();
     let state = web::WebState {
         token: token.into(),
         controls: controls.clone(),
@@ -1193,6 +1197,7 @@ async fn run_web(
         voice_synthesizer: None,
         wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         scheduler,
+        worktree_manager,
     };
     tokio::spawn(web::pump(events, bus));
     tokio::spawn(async move {

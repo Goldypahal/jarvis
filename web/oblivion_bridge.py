@@ -1194,6 +1194,52 @@ def register(app, bridge=None, allowed_port=None, token=None):
     def oblivion_files_open():
         return forward("/api/files/open")
 
+    # ---------- worktree sub-agents & review screen (Month 9) ----------
+    @app.route("/api/oblivion/worktrees", methods=["GET", "POST"])
+    @app.route("/api/worktrees", methods=["GET", "POST"])
+    def oblivion_worktrees():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = "/api/worktrees"
+        body = request.get_json(silent=True) if request.method == "POST" else None
+        code, text, ct = b.request(request.method, path, body=body)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/worktrees/<wt_id>/diff", methods=["GET"])
+    @app.route("/api/worktrees/<wt_id>/diff", methods=["GET"])
+    def oblivion_worktree_diff(wt_id):
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = f"/api/worktrees/{wt_id}/diff"
+        code, text, ct = b.request("GET", path)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/worktrees/<wt_id>/merge", methods=["POST"])
+    @app.route("/api/worktrees/<wt_id>/merge", methods=["POST"])
+    def oblivion_worktree_merge(wt_id):
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = f"/api/worktrees/{wt_id}/merge"
+        code, text, ct = b.request("POST", path)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/worktrees/<wt_id>/reject", methods=["POST"])
+    @app.route("/api/worktrees/<wt_id>/reject", methods=["POST"])
+    def oblivion_worktree_reject(wt_id):
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = f"/api/worktrees/{wt_id}/reject"
+        code, text, ct = b.request("POST", path)
+        return Response(text, status=code, mimetype=ct)
+
     return bridge
 
 

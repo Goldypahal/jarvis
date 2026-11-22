@@ -851,5 +851,79 @@ def test_oblivion_network_allow_list_endpoints(client, auth_headers, monkeypatch
     assert "docs.rs" in r_status2.get_json()["allowed_domains"]
 
 
+def test_oblivion_worktrees_bridge_endpoints(client, auth_headers, monkeypatch):
+    """GET and POST /api/oblivion/worktrees* endpoints."""
+    class FakeWorktreesBridge:
+        def __init__(self):
+            self.worktrees = [
+                {
+                    "id": "wt-101",
+                    "task_name": "fix-login-bug",
+                    "branch": "subagent/wt-101-fix-login-bug",
+                    "base_branch": "main",
+                    "path": "/tmp/wt-101",
+                    "status": "ready_for_review",
+                    "created_at": "2026-11-22T10:00:00Z",
+                    "diff_stat": "auth.py | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)",
+                }
+            ]
+
+        def request(self, method, path, body=None):
+            if path in ("/api/worktrees", "/api/oblivion/worktrees"):
+                if method == "GET":
+                    return 200, json.dumps(self.worktrees), "application/json"
+                if method == "POST":
+                    new_wt = {
+                        "id": "wt-102",
+                        "task_name": (body or {}).get("task_name", "task"),
+                        "branch": "subagent/wt-102-task",
+                        "base_branch": "main",
+                        "path": "/tmp/wt-102",
+                        "status": "running",
+                        "created_at": "2026-11-22T10:05:00Z",
+                        "diff_stat": None,
+                    }
+                    self.worktrees.append(new_wt)
+                    return 200, json.dumps(new_wt), "application/json"
+            if path.startswith("/api/worktrees/") and path.endswith("/diff"):
+                return 200, json.dumps({"id": "wt-101", "diff": "+    return True\n-    return False"}), "application/json"
+            if path.startswith("/api/worktrees/") and path.endswith("/merge"):
+                return 200, json.dumps({"id": "wt-101", "status": "merged", "success": True}), "application/json"
+            if path.startswith("/api/worktrees/") and path.endswith("/reject"):
+                return 200, json.dumps({"id": "wt-101", "status": "rejected", "success": True}), "application/json"
+            return 404, json.dumps({"error": "not found"}), "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeWorktreesBridge())
+
+    # Unauthorized
+    assert client.get("/api/oblivion/worktrees").status_code == 403
+    assert client.get("/api/oblivion/worktrees/wt-101/diff").status_code == 403
+    assert client.post("/api/oblivion/worktrees/wt-101/merge").status_code == 403
+    assert client.post("/api/oblivion/worktrees/wt-101/reject").status_code == 403
+
+    # Authorized GET list
+    r_list = client.get("/api/oblivion/worktrees", headers=auth_headers)
+    assert r_list.status_code == 200
+    wts = r_list.get_json()
+    assert len(wts) == 1
+    assert wts[0]["id"] == "wt-101"
+    assert wts[0]["status"] == "ready_for_review"
+
+    # Authorized GET diff
+    r_diff = client.get("/api/oblivion/worktrees/wt-101/diff", headers=auth_headers)
+    assert r_diff.status_code == 200
+    assert "+    return True" in r_diff.get_json()["diff"]
+
+    # Authorized POST merge
+    r_merge = client.post("/api/oblivion/worktrees/wt-101/merge", headers=auth_headers)
+    assert r_merge.status_code == 200
+    assert r_merge.get_json()["success"] is True
+
+    # Authorized POST reject
+    r_rej = client.post("/api/oblivion/worktrees/wt-101/reject", headers=auth_headers)
+    assert r_rej.status_code == 200
+    assert r_rej.get_json()["status"] == "rejected"
+
+
 def false_or_true(val):
     return val

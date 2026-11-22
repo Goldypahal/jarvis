@@ -3148,5 +3148,241 @@ body[data-theme="black"] .connector-test-result.error {
     background: rgba(239, 68, 68, 0.1) !important;
 }
 
+/* ==========================================================================
+   Worktree Sub-Agents & Review Screen Styles (Month 9)
+   ========================================================================== */
+.review-window-frame {
+    width: 820px;
+    max-width: 95vw;
+    height: 680px;
+    max-height: 85vh;
+    display: flex;
+    flex-direction: column;
+}
+.review-window-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    overflow: hidden;
+    padding: 18px 24px 24px 24px;
+    gap: 16px;
+}
+.review-header-banner {
+    background: rgba(139, 92, 246, 0.08) !important;
+    border-color: rgba(139, 92, 246, 0.25) !important;
+}
+body[data-theme="black"] .review-header-banner {
+    background: rgba(139, 92, 246, 0.14) !important;
+    border-color: rgba(139, 92, 246, 0.35) !important;
+}
+.review-list-scroll {
+    flex: 1;
+    overflow-y: auto;
+    min-height: 0;
+    padding-right: 4px;
+}
+.review-cards-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.review-card {
+    background: var(--ob-card-bg, #ffffff);
+    border: 1px solid rgba(0, 0, 0, 0.1);
+    border-radius: 12px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: all 0.2s ease;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+body[data-theme="black"] .review-card {
+    background: #18181b;
+    border-color: rgba(255, 255, 255, 0.1);
+}
+.review-card.ready {
+    border-left: 4px solid #8b5cf6;
+}
+.review-card:hover {
+    border-color: rgba(139, 92, 246, 0.4);
+    box-shadow: 0 4px 12px rgba(139, 92, 246, 0.08);
+}
+.review-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+.review-identity {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.review-icon {
+    font-size: 26px;
+    width: 42px;
+    height: 42px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(139, 92, 246, 0.1);
+    border-radius: 10px;
+}
+.review-name {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ob-text, #111827);
+}
+body[data-theme="black"] .review-name {
+    color: #f3f4f6;
+}
+.review-branch {
+    font-size: 11.5px;
+    color: var(--ob-text-muted, #6b7280);
+    margin-top: 2px;
+}
+.review-branch code {
+    background: rgba(128, 128, 128, 0.1);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-family: monospace;
+}
+.review-status-area {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+}
+.review-time {
+    font-size: 11px;
+    color: var(--ob-text-muted, #9ca3af);
+}
+.review-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+}
+.wt-stat {
+    font-size: 11px;
+    font-family: monospace;
+    background: rgba(0, 0, 0, 0.04);
+    padding: 6px 10px;
+    border-radius: 6px;
+    color: var(--ob-text, #374151);
+    white-space: pre-wrap;
+}
+body[data-theme="black"] .wt-stat {
+    background: rgba(255, 255, 255, 0.05);
+    color: #d1d5db;
+}
+.status-badge {
+    padding: 3px 8px;
+    border-radius: 12px;
+    font-size: 11px;
+    font-weight: 600;
+}
+.status-badge.ready {
+    background: rgba(139, 92, 246, 0.15);
+    color: #7c3aed;
+    border: 1px solid rgba(139, 92, 246, 0.3);
+}
+body[data-theme="black"] .status-badge.ready {
+    color: #a78bfa;
+}
+.status-badge.running {
+    background: rgba(59, 130, 246, 0.15);
+    color: #2563eb;
+    border: 1px solid rgba(59, 130, 246, 0.3);
+}
+body[data-theme="black"] .status-badge.running {
+    color: #60a5fa;
+}
+.status-badge.merged {
+    background: rgba(16, 185, 129, 0.15);
+    color: #059669;
+    border: 1px solid rgba(16, 185, 129, 0.3);
+}
+body[data-theme="black"] .status-badge.merged {
+    color: #34d399;
+}
+.status-badge.rejected {
+    background: rgba(239, 68, 68, 0.15);
+    color: #dc2626;
+    border: 1px solid rgba(239, 68, 68, 0.3);
+}
+body[data-theme="black"] .status-badge.rejected {
+    color: #f87171;
+}
+.mem-btn.success {
+    background: #10b981 !important;
+    color: #ffffff !important;
+    border-color: #059669 !important;
+}
+.mem-btn.success:hover {
+    background: #059669 !important;
+}
+.mem-btn.danger {
+    background: #ef4444 !important;
+    color: #ffffff !important;
+    border-color: #dc2626 !important;
+}
+.mem-btn.danger:hover {
+    background: #dc2626 !important;
+}
+.review-diff-viewer {
+    border: 1px solid rgba(0, 0, 0, 0.15);
+    border-radius: 10px;
+    background: #0d1117;
+    color: #c9d1d9;
+    max-height: 280px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    margin-top: 12px;
+}
+body[data-theme="black"] .review-diff-viewer {
+    border-color: rgba(255, 255, 255, 0.15);
+}
+.diff-viewer-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 14px;
+    background: rgba(255, 255, 255, 0.05);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    font-size: 12px;
+    font-weight: 600;
+}
+.diff-viewer-content {
+    overflow-y: auto;
+    font-family: monospace;
+    font-size: 11.5px;
+    line-height: 1.45;
+    padding: 10px 14px;
+    white-space: pre-wrap;
+    background: #0d1117;
+}
+.diff-line.diff-added {
+    color: #34d399;
+    background: rgba(16, 185, 129, 0.15);
+}
+.diff-line.diff-removed {
+    color: #f87171;
+    background: rgba(239, 68, 68, 0.15);
+}
+.diff-line.diff-chunk-header {
+    color: #60a5fa;
+    background: rgba(59, 130, 246, 0.1);
+}
+.diff-line.diff-file-header {
+    color: #fbbf24;
+    font-weight: bold;
+}
+.diff-line.diff-context {
+    color: #9ca3af;
+}
+
+
 
 

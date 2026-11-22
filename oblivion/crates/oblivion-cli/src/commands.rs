@@ -3,7 +3,7 @@
 //! UI and the web UI can each show it their own way.
 
 use anyhow::{Context, Result};
-use oblivion_core::{Agent, AgentEvent, ApprovalMode};
+use oblivion_core::{Agent, AgentEvent, ApprovalMode, WorktreeStatus};
 use oblivion_mcp::McpHub;
 use oblivion_skills::SkillSet;
 use oblivion_tools::TodoList;
@@ -101,6 +101,8 @@ pub const HELP: &str = "\
 /secrets       show secrets scanner status and findings for this session
 /secrets-toggle toggle outgoing secrets scanning on or off
 /network       show or configure network allow list (/network on|off|add <d>|remove <d>)
+/review        inspect and merge worktree sub-agents (/review list|diff <id>|merge <id>|reject <id>|spawn <name> <task>)
+/worktrees     alias for /review
 /skills        list skills; run one with /<skill-name> [request]
 /mcp           list MCP servers and their tools
 /exit          quit";
@@ -335,6 +337,105 @@ pub async fn handle_command(
                 }
             } else {
                 "Usage: /network [status|on|off|add <domain>|remove <domain>]".to_string()
+            }
+        }
+        "worktrees" | "review" => {
+            let Some(wm) = agent.worktree_manager() else {
+                return Ok(Command::Done(
+                    "Worktree sub-agents are not available (workspace is not inside a git repository)."
+                        .to_string(),
+                ));
+            };
+
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            let subcmd = parts.first().copied().unwrap_or("list");
+
+            match subcmd {
+                "list" => {
+                    let wts = wm.list_worktrees();
+                    if wts.is_empty() {
+                        "No worktree sub-agents active or staged for review.".to_string()
+                    } else {
+                        let mut lines = Vec::new();
+                        lines.push(format!(
+                            "{:<14} {:<16} {:<24} {:<12} DIFF",
+                            "ID", "STATUS", "BRANCH", "TASK"
+                        ));
+                        lines.push("-".repeat(75));
+                        for w in wts {
+                            let status = match w.status {
+                                WorktreeStatus::Running => "running",
+                                WorktreeStatus::ReadyForReview => "ready_for_review",
+                                WorktreeStatus::Merged => "merged",
+                                WorktreeStatus::Rejected => "rejected",
+                                WorktreeStatus::Failed(ref err) => err.as_str(),
+                            };
+                            let diff = w.diff_stat.unwrap_or_else(|| "-".into());
+                            let diff_first = diff.lines().next().unwrap_or("-");
+                            lines.push(format!(
+                                "{:<14} {:<16} {:<24} {:<12} {}",
+                                w.id, status, w.branch, w.task_name, diff_first
+                            ));
+                        }
+                        lines.push("\nCommands: /review diff <id> | /review merge <id> | /review reject <id>".into());
+                        lines.join("\n")
+                    }
+                }
+                "diff" => {
+                    let id = parts.get(1).copied().unwrap_or("");
+                    if id.is_empty() {
+                        "Usage: /review diff <worktree_id>".to_string()
+                    } else {
+                        match wm.get_diff(id) {
+                            Ok(diff) => {
+                                if diff.trim().is_empty() {
+                                    format!("No changes in worktree '{id}'.")
+                                } else {
+                                    format!("--- Diff for worktree {id} ---\n{diff}")
+                                }
+                            }
+                            Err(e) => format!("Error getting diff for '{id}': {e}"),
+                        }
+                    }
+                }
+                "merge" => {
+                    let id = parts.get(1).copied().unwrap_or("");
+                    if id.is_empty() {
+                        "Usage: /review merge <worktree_id>".to_string()
+                    } else {
+                        match wm.merge_worktree(id) {
+                            Ok(()) => format!(
+                                "✓ Worktree '{id}' successfully merged into {} and cleaned up.",
+                                wm.base_branch()
+                            ),
+                            Err(e) => format!("✗ Merge failed for '{id}': {e}"),
+                        }
+                    }
+                }
+                "reject" => {
+                    let id = parts.get(1).copied().unwrap_or("");
+                    if id.is_empty() {
+                        "Usage: /review reject <worktree_id>".to_string()
+                    } else {
+                        match wm.reject_worktree(id) {
+                            Ok(()) => format!("✓ Worktree '{id}' rejected and discarded."),
+                            Err(e) => format!("✗ Rejection failed for '{id}': {e}"),
+                        }
+                    }
+                }
+                "spawn" => {
+                    let task_name = parts.get(1).copied().unwrap_or("");
+                    let prompt = parts.get(2..).map(|p| p.join(" ")).unwrap_or_default();
+                    if task_name.is_empty() || prompt.trim().is_empty() {
+                        "Usage: /review spawn <task-slug> <implementation instructions>".to_string()
+                    } else {
+                        return Ok(Command::Run(format!(
+                            "Start a write-capable worktree sub-agent using the `worktree_task` tool:\ntask_name: {task_name}\nprompt: {prompt}"
+                        )));
+                    }
+                }
+                _ => "Usage: /review [list|diff <id>|merge <id>|reject <id>|spawn <name> <prompt>]"
+                    .to_string(),
             }
         }
         "session" => format!("Session {}", agent.session.id),

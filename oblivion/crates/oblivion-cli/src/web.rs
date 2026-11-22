@@ -125,9 +125,21 @@ pub struct WebState {
     pub voice_synthesizer: Option<Arc<dyn oblivion_core::VoiceSynthesizer>>,
     pub wake_word_enabled: Arc<std::sync::atomic::AtomicBool>,
     pub scheduler: Option<Arc<crate::schedule_runner::ScheduleRunner>>,
+    pub worktree_manager: Option<Arc<oblivion_core::WorktreeManager>>,
 }
 
 impl WebState {
+    pub fn get_worktree_manager(&self) -> Option<Arc<oblivion_core::WorktreeManager>> {
+        if let Some(wm) = &self.worktree_manager {
+            return Some(wm.clone());
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            if let Ok(wm) = oblivion_core::WorktreeManager::new(&cwd) {
+                return Some(Arc::new(wm));
+            }
+        }
+        None
+    }
     pub fn config_file_path(&self) -> PathBuf {
         self.config_path
             .clone()
@@ -803,6 +815,30 @@ pub fn router(state: WebState) -> Router {
         )
         .route("/api/files/open", post(open_file_handler))
         .route("/api/oblivion/files/open", post(open_file_handler))
+        // Worktree Sub-agents & Review Screen (Month 9)
+        .route(
+            "/api/worktrees",
+            get(list_worktrees_handler).post(spawn_worktree_handler),
+        )
+        .route(
+            "/api/oblivion/worktrees",
+            get(list_worktrees_handler).post(spawn_worktree_handler),
+        )
+        .route("/api/worktrees/{id}/diff", get(get_worktree_diff_handler))
+        .route(
+            "/api/oblivion/worktrees/{id}/diff",
+            get(get_worktree_diff_handler),
+        )
+        .route("/api/worktrees/{id}/merge", post(merge_worktree_handler))
+        .route(
+            "/api/oblivion/worktrees/{id}/merge",
+            post(merge_worktree_handler),
+        )
+        .route("/api/worktrees/{id}/reject", post(reject_worktree_handler))
+        .route(
+            "/api/oblivion/worktrees/{id}/reject",
+            post(reject_worktree_handler),
+        )
         .with_state(state)
 }
 
@@ -3521,6 +3557,138 @@ async fn open_file_handler(
     }
 }
 
+#[derive(Deserialize)]
+struct SpawnWorktreeBody {
+    task_name: String,
+    prompt: String,
+}
+
+async fn list_worktrees_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<oblivion_core::WorktreeInfo>>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let Some(wm) = st.get_worktree_manager() else {
+        return Ok(Json(Vec::new()));
+    };
+    Ok(Json(wm.list_worktrees()))
+}
+
+async fn get_worktree_diff_handler(
+    State(st): State<WebState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let Some(wm) = st.get_worktree_manager() else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    match wm.get_diff(&id) {
+        Ok(diff) => Ok(Json(serde_json::json!({ "id": id, "diff": diff }))),
+        Err(e) => Ok(Json(
+            serde_json::json!({ "id": id, "error": e.to_string() }),
+        )),
+    }
+}
+
+async fn merge_worktree_handler(
+    State(st): State<WebState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let Some(wm) = st.get_worktree_manager() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "worktree manager not available"})),
+        ));
+    };
+    match wm.merge_worktree(&id) {
+        Ok(()) => Ok(Json(
+            serde_json::json!({ "id": id, "status": "merged", "success": true }),
+        )),
+        Err(e) => Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "id": id, "error": e.to_string(), "success": false })),
+        )),
+    }
+}
+
+async fn reject_worktree_handler(
+    State(st): State<WebState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let Some(wm) = st.get_worktree_manager() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "worktree manager not available"})),
+        ));
+    };
+    match wm.reject_worktree(&id) {
+        Ok(()) => Ok(Json(
+            serde_json::json!({ "id": id, "status": "rejected", "success": true }),
+        )),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "id": id, "error": e.to_string(), "success": false })),
+        )),
+    }
+}
+
+async fn spawn_worktree_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<SpawnWorktreeBody>,
+) -> Result<Json<oblivion_core::WorktreeInfo>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let Some(wm) = st.get_worktree_manager() else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "workspace is not a git repository"})),
+        ));
+    };
+    match wm.create_worktree(&body.task_name) {
+        Ok(info) => {
+            let prompt = format!(
+                "Implement task in worktree {} on branch {}: {}",
+                info.id, info.branch, body.prompt
+            );
+            st.controls.send(prompt);
+            Ok(Json(info))
+        }
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
 /// Bind 127.0.0.1:port, or any free port if that one is taken.
 pub async fn bind(port: u16) -> std::io::Result<(tokio::net::TcpListener, SocketAddr)> {
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
@@ -3636,6 +3804,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
         tokio::spawn(pump(events, bus));
         tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
@@ -3885,6 +4054,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
         tokio::spawn(pump(events, bus));
         tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
@@ -3976,6 +4146,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
         tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
         let base = format!("http://{addr}");
@@ -4101,6 +4272,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -4254,6 +4426,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let app = router(state);
@@ -4327,6 +4500,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -4441,6 +4615,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -4566,6 +4741,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -4666,6 +4842,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -4769,6 +4946,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -4893,6 +5071,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5019,6 +5198,7 @@ mod live {
             voice_synthesizer: Some(Arc::new(oblivion_core::MockSynthesizer::new("mock-piper"))),
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5303,6 +5483,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: Some(runner),
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5493,6 +5674,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let app = router(state);
@@ -5685,6 +5867,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let app = router(state);
@@ -5823,6 +6006,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let app = router(state);
@@ -5993,5 +6177,227 @@ mod live {
         assert_eq!(res.status(), StatusCode::OK);
         let del_res: serde_json::Value = res.json().await.unwrap();
         assert_eq!(del_res["deleted"], true);
+    }
+
+    fn run_test_git(cwd: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap_or_else(|e| panic!("failed to run git {:?}: {e}", args));
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn web_worktree_review_api_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        run_test_git(&repo_dir, &["init"]);
+        run_test_git(&repo_dir, &["config", "user.name", "Oblivion Test"]);
+        run_test_git(&repo_dir, &["config", "user.email", "test@oblivion.local"]);
+        run_test_git(&repo_dir, &["config", "commit.gpgsign", "false"]);
+
+        std::fs::write(repo_dir.join("auth.py"), "def login():\n    return False\n").unwrap();
+        std::fs::write(repo_dir.join("calc.py"), "def add():\n    return 0\n").unwrap();
+        std::fs::write(repo_dir.join("fmt.py"), "def format():\n    return 'raw'\n").unwrap();
+        run_test_git(&repo_dir, &["add", "."]);
+        run_test_git(&repo_dir, &["commit", "-m", "Initial commit"]);
+
+        let wm = Arc::new(oblivion_core::WorktreeManager::new(&repo_dir).unwrap());
+        let store = Arc::new(oblivion_store::Store::in_memory().unwrap());
+        let (url, _seen) = crate::testkit::fake_server(vec![]).await;
+        let (_worker, controls, _events) = crate::testkit::worker(&url, &repo_dir);
+
+        let bus = Arc::new(Bus::default());
+        let token = "test-token-worktrees-secret-12345";
+        let state = WebState {
+            token: token.into(),
+            controls,
+            bus,
+            store,
+            ollama: None,
+            routing: Arc::new(std::sync::RwLock::new(
+                oblivion_core::config::RoutingSettings::default(),
+            )),
+            config_path: None,
+            voice_transcriber: None,
+            voice_synthesizer: None,
+            wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scheduler: None,
+            worktree_manager: Some(wm.clone()),
+        };
+
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", addr);
+
+        // 1. Unauthorized request check
+        let unauth = client
+            .get(format!("{base}/api/worktrees"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Initial list is empty
+        let res = client
+            .get(format!("{base}/api/worktrees"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let initial_wts: Vec<oblivion_core::WorktreeInfo> = res.json().await.unwrap();
+        assert_eq!(initial_wts.len(), 0);
+
+        // 3. Three subagents fix three different issues in one repo at the same time
+        let wt1 = wm.create_worktree("fix-auth-issue").unwrap();
+        let wt2 = wm.create_worktree("fix-calc-issue").unwrap();
+        let wt3 = wm.create_worktree("fix-fmt-issue").unwrap();
+
+        // Agent 1 fixes auth in wt1
+        std::fs::write(wt1.path.join("auth.py"), "def login():\n    return True\n").unwrap();
+        wm.commit_worktree(&wt1.id, "Fix authentication bug")
+            .unwrap();
+
+        // Agent 2 fixes calc in wt2
+        std::fs::write(wt2.path.join("calc.py"), "def add():\n    return 42\n").unwrap();
+        wm.commit_worktree(&wt2.id, "Fix calculation logic")
+            .unwrap();
+
+        // Agent 3 fixes fmt in wt3
+        std::fs::write(
+            wt3.path.join("fmt.py"),
+            "def format():\n    return 'json'\n",
+        )
+        .unwrap();
+        wm.commit_worktree(&wt3.id, "Fix formatting output")
+            .unwrap();
+
+        // 4. Review screen lists all 3 worktrees ready for review
+        let res = client
+            .get(format!("{base}/api/worktrees"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let wts: Vec<oblivion_core::WorktreeInfo> = res.json().await.unwrap();
+        assert_eq!(wts.len(), 3);
+        assert!(wts
+            .iter()
+            .all(|w| w.status == oblivion_core::WorktreeStatus::ReadyForReview));
+
+        // 5. Inspect diff for each worktree from the review screen
+        let res1 = client
+            .get(format!("{base}/api/worktrees/{}/diff", wt1.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res1.status(), StatusCode::OK);
+        let diff1: serde_json::Value = res1.json().await.unwrap();
+        assert!(diff1["diff"].as_str().unwrap().contains("+    return True"));
+
+        let res2 = client
+            .get(format!("{base}/api/worktrees/{}/diff", wt2.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res2.status(), StatusCode::OK);
+        let diff2: serde_json::Value = res2.json().await.unwrap();
+        assert!(diff2["diff"].as_str().unwrap().contains("+    return 42"));
+
+        let res3 = client
+            .get(format!("{base}/api/worktrees/{}/diff", wt3.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res3.status(), StatusCode::OK);
+        let diff3: serde_json::Value = res3.json().await.unwrap();
+        assert!(diff3["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+    return 'json'"));
+
+        // 6. Merge all three from the review screen
+        let m1 = client
+            .post(format!("{base}/api/worktrees/{}/merge", wt1.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(m1.status(), StatusCode::OK);
+
+        let m2 = client
+            .post(format!("{base}/api/worktrees/{}/merge", wt2.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(m2.status(), StatusCode::OK);
+
+        let m3 = client
+            .post(format!("{base}/api/worktrees/{}/merge", wt3.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(m3.status(), StatusCode::OK);
+
+        // 7. Verify all three fixes are merged into the base repo
+        let auth_content = std::fs::read_to_string(repo_dir.join("auth.py")).unwrap();
+        assert!(
+            auth_content.contains("return True"),
+            "auth.py should contain fix"
+        );
+
+        let calc_content = std::fs::read_to_string(repo_dir.join("calc.py")).unwrap();
+        assert!(
+            calc_content.contains("return 42"),
+            "calc.py should contain fix"
+        );
+
+        let fmt_content = std::fs::read_to_string(repo_dir.join("fmt.py")).unwrap();
+        assert!(
+            fmt_content.contains("return 'json'"),
+            "fmt.py should contain fix"
+        );
+
+        // 8. Test rejection workflow
+        let wt4 = wm.create_worktree("rejected-experiment").unwrap();
+        std::fs::write(wt4.path.join("bad.txt"), "bad experiment\n").unwrap();
+        wm.commit_worktree(&wt4.id, "experimental commit").unwrap();
+
+        let rej = client
+            .post(format!("{base}/api/worktrees/{}/reject", wt4.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rej.status(), StatusCode::OK);
+        assert!(
+            !repo_dir.join("bad.txt").exists(),
+            "rejected file must not exist in main repo"
+        );
+        assert!(
+            !wt4.path.exists(),
+            "worktree directory must be removed on rejection"
+        );
     }
 }

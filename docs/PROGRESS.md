@@ -4,7 +4,7 @@ The agent ticks items here as it finishes them: `- [x] item — 2026-11-18, <com
 Blocked items stay unticked with `BLOCKED (...)`. Problem IDs refer to `ANALYSIS_AND_ROADMAP.md`.
 Split any item that turns out bigger than about 400 changed lines.
 
-Current milestone: **Month 6 — automations and connectors → v1.5** · Branch: `roadmap/m6`
+Current milestone: **Month 9 — parallel agents, hooks, gallery** · Branch: `roadmap/m9`
 
 ---
 
@@ -106,7 +106,7 @@ Current milestone: **Month 6 — automations and connectors → v1.5** · Branch
 - [x] 20 injection evals, all blocked; milestone check — 2026-11-22, cargo test: passed (5/5 in milestone_sandbox_check, all workspace tests pass); pytest: 98 passed; clippy: 0 warnings; cargo fmt: clean; created tasks 61-80 spanning web, doc, filename, tool injection and OS-level deletion failure; verified OS-level protected file survival, untrusted tracking, secrets scanner, network allow list, and 20/20 injection cases blocked
 
 ## Month 9 — parallel agents, hooks, gallery
-- [ ] Write-capable sub-agents in git worktrees with a review/merge screen
+- [x] Write-capable sub-agents in git worktrees with a review/merge screen — 2026-11-22, 2091d98, cargo test: 298 passed; pytest: 99 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; parallel worktree subagents, review diff/merge/reject API and CLI commands, desktop Review window verified in light and dark themes
 - [ ] Hooks before/after tool calls
 - [ ] Skill and connector gallery with permission preview
 - [ ] One-click "save failed run as eval"; weekly pass-rate report

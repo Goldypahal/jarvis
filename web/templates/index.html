@@ -345,6 +345,10 @@
                     <button class="dock-app-btn" id="open-connectors-dock-btn" data-action="connectors" data-label="Connectors" aria-label="MCP Connectors">
                         <div class="app-icon connectors-dock-icon"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="ic-conn-dock" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#10b981"/><stop offset="100%" stop-color="#047857"/></linearGradient></defs><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#ic-conn-dock)"/><path d="M42 26v14h16V26h-16zm-8 22v22c0 4.4 3.6 8 8 8h16c4.4 0 8-3.6 8-8V48H34zm6-22v-6h4v6h-4zm12 0v-6h4v6h-4zm-2 56v8h-4v-8h4z" fill="#fff"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#os-shine)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="1"/></svg></div>
                     </button>
+                    <button class="dock-app-btn" id="open-review-dock-btn" data-action="review" data-label="Review" aria-label="Worktree Sub-Agents Review">
+                        <div class="app-icon review-dock-icon"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="ic-review-dock" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#8b5cf6"/><stop offset="100%" stop-color="#6d28d9"/></linearGradient></defs><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#ic-review-dock)"/><circle cx="36" cy="30" r="8" fill="#fff"/><circle cx="36" cy="70" r="8" fill="#fff"/><circle cx="68" cy="50" r="8" fill="#fff"/><path d="M36 38v24M36 40c0 15 32 10 32 10" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#os-shine)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="1"/></svg></div>
+                        <span class="dock-badge" id="dock-review-badge" style="display: none;">0</span>
+                    </button>
                     <span class="dock-divider" aria-hidden="true"></span>
                     <button class="dock-app-btn chat-dock-btn active" id="open-chat-dock-btn" data-label="Oblivion" aria-label="Oblivion">
                         <div class="app-icon chat-icon"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#ic-orb-bg)"/><circle cx="50" cy="50" r="31" fill="url(#ic-orb)"/><circle cx="50" cy="50" r="31" fill="url(#ic-orb-glow)"/><ellipse cx="40" cy="36" rx="14" ry="8" fill="#fff" fill-opacity=".45" transform="rotate(-25 40 36)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#os-shine)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="1"/></svg></div>
@@ -1176,6 +1180,57 @@
     </div>
 
     <!-- ==========================================================================
+         5j. Worktree Sub-Agents Review Screen Modal (#reviewModal) (Month 9)
+         ========================================================================== -->
+    <div id="reviewModal" class="split-modal-overlay">
+        <div class="split-window-frame review-window-frame">
+            <!-- Window Header Bar -->
+            <div class="split-frame-header">
+                <div class="traffic-lights">
+                    <button class="tl tl-close" id="close-review-modal-btn" title="Close"></button>
+                    <button class="tl tl-min" title="Minimize"></button>
+                    <button class="tl tl-max" title="Zoom"></button>
+                </div>
+                <div class="split-frame-title">Worktree Sub-Agents &amp; Review</div>
+                <div class="schedules-header-actions">
+                    <span id="review-count-badge" class="split-frame-badge">0 worktrees</span>
+                    <button id="review-refresh-btn" class="mem-btn" type="button">↻ Refresh</button>
+                </div>
+            </div>
+
+            <!-- Review Window Body -->
+            <div class="review-window-body">
+                <div class="connectors-header-banner review-header-banner">
+                    <div class="banner-icon">🌿</div>
+                    <div class="banner-text">
+                        <div class="banner-title">Parallel Sub-Agent Worktree Review</div>
+                        <div class="banner-sub">Write-capable subagents work in isolated git worktrees. Review diffs, merge clean changes into your base branch, or reject.</div>
+                    </div>
+                </div>
+
+                <!-- Review Items Container -->
+                <div class="review-list-scroll">
+                    <div id="review-cards-grid" class="review-cards-grid">
+                        <div class="connectors-empty-state">
+                            <div class="empty-icon">🌿</div>
+                            <div class="empty-text">No active or pending worktrees.</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Diff Viewer Drawer / Panel -->
+                <div id="review-diff-viewer" class="review-diff-viewer" style="display: none;">
+                    <div class="diff-viewer-header">
+                        <span id="diff-viewer-title" class="diff-viewer-title">Unified Diff</span>
+                        <button id="close-diff-viewer-btn" class="mem-btn small" type="button">Close Diff</button>
+                    </div>
+                    <div id="diff-viewer-content" class="diff-viewer-content"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================================================
          6. Oblivion panel (slides in from the right; see static/js/oblivion.js)
          ========================================================================== -->
     <aside id="ob-panel" class="ob-panel" aria-label="Oblivion assistant" aria-hidden="true">
@@ -1233,5 +1288,6 @@
     <script src="/static/js/schedules.js"></script>
     <script src="/static/js/approvals.js"></script>
     <script src="/static/js/connectors.js"></script>
+    <script src="/static/js/review.js"></script>
 </body>
 </html>

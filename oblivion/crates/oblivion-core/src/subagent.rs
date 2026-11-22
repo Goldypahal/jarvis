@@ -20,6 +20,7 @@ use serde_json::json;
 use crate::agent::{Agent, AgentEvent, Approver, Decision};
 use crate::config::ApprovalMode;
 use crate::rules::Rules;
+use crate::worktree::WorktreeInfo;
 
 /// Tools a sub-agent may use.
 pub const SUBAGENT_TOOLS: &[&str] = &[
@@ -31,6 +32,22 @@ pub const SUBAGENT_TOOLS: &[&str] = &[
     "skill",
     "knowledge_search",
 ];
+
+/// Tools a write-capable worktree sub-agent may use.
+pub const WRITE_SUBAGENT_TOOLS: &[&str] = &[
+    "read_file",
+    "write_file",
+    "edit_file",
+    "glob",
+    "grep",
+    "shell",
+    "web_search",
+    "web_fetch",
+    "skill",
+    "knowledge_search",
+    "todo",
+];
+
 const MAX_REPORT_CHARS: usize = 12_000;
 
 /// Web searches + fetches each sub-agent may make: enough for one sub-question.
@@ -46,6 +63,18 @@ impl Approver for SubagentApprover {
             Decision::Yes
         } else {
             Decision::No
+        }
+    }
+}
+
+/// Allows local edits and shell builds within an isolated git worktree branch.
+struct WriteSubagentApprover;
+
+impl Approver for WriteSubagentApprover {
+    fn approve(&self, tool: &str, _summary: &str) -> Decision {
+        match tool {
+            "write_file" | "edit_file" | "shell" | "web_fetch" | "todo" => Decision::Yes,
+            _ => Decision::No,
         }
     }
 }
@@ -86,6 +115,27 @@ pub fn task_spec() -> ToolSpec {
                 "model": {"type": "string", "description": "Optional model filter, e.g. 'ollama' or 'groq'"}
             },
             "required": ["description", "prompt"]
+        }),
+    }
+}
+
+pub fn worktree_task_spec() -> ToolSpec {
+    ToolSpec {
+        name: "worktree_task".into(),
+        description: "Start a write-capable sub-agent in its own isolated git worktree branch. \
+            It can read, write, and edit files and run build/test shell commands in isolation without \
+            affecting your primary working directory. When done, its changes are committed and staged for \
+            review/merge. Put several worktree_task calls in ONE response to run parallel sub-agents across \
+            independent branches."
+            .into(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "task_name": {"type": "string", "description": "Short kebab-case label for branch & review, e.g. 'fix-login-typo'"},
+                "prompt": {"type": "string", "description": "Full implementation instructions for the sub-agent"},
+                "model": {"type": "string", "description": "Optional model filter, e.g. 'ollama' or 'groq'"}
+            },
+            "required": ["task_name", "prompt"]
         }),
     }
 }
@@ -170,6 +220,90 @@ impl SubagentFactory {
         if summary.hit_step_limit {
             report.push_str(
                 "\n[note: the sub-agent hit its step limit; the report may be incomplete]",
+            );
+        }
+        Ok(report)
+    }
+
+    fn worktree_system_prompt(&self, worktree: &WorktreeInfo) -> String {
+        format!(
+            "{}\n\nYou are an autonomous write-capable sub-agent working inside an isolated git worktree ({}) on branch {}.\n\
+             Task: {}\n\
+             - You have full access to edit files (write_file, edit_file), read workspace files, run shell commands, and search.\n\
+             - Work exclusively within this worktree to implement and test the requested change.\n\
+             - When complete, summarize the changes you made so they can be reviewed and merged into the main repository.",
+            self.base_prompt,
+            worktree.path.display(),
+            worktree.branch,
+            worktree.task_name,
+        )
+    }
+
+    pub fn spawn_worktree(&self, worktree: &WorktreeInfo, model: Option<&str>) -> Agent {
+        let snap = std::env::temp_dir().join("oblivion-subagent-snapshots");
+        let mut tools = ToolBox::new(worktree.path.clone(), self.shell, snap)
+            .with_search(self.search.clone())
+            .restrict_to(WRITE_SUBAGENT_TOOLS)
+            .allow_reads_in(self.read_roots.clone());
+        if let Some(s) = &self.skills {
+            tools.add_provider(s.clone());
+        }
+        for p in &self.extra_providers {
+            tools.add_provider(p.clone());
+        }
+        let mut router = self.router.share().preferring(&self.prefer);
+        if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
+            let mut pinned = router.share();
+            if pinned.pin(m.trim()) {
+                router = pinned;
+            }
+        }
+        let mut agent = Agent::new(
+            router,
+            tools,
+            Box::new(WriteSubagentApprover),
+            ApprovalMode::Yolo,
+            self.max_steps,
+            self.worktree_system_prompt(worktree),
+        );
+        agent.context_tokens = self.context_tokens;
+        agent.max_web_calls = SUBAGENT_WEB_CALLS;
+        agent.set_rules(self.rules.clone());
+        agent
+    }
+
+    /// Run one write-capable sub-agent job inside a git worktree and return its report.
+    pub async fn run_worktree(
+        &self,
+        worktree: &WorktreeInfo,
+        prompt: &str,
+        model: Option<&str>,
+        on_event: &mut (dyn FnMut(AgentEvent) + Send),
+    ) -> Result<String, String> {
+        let mut agent = self.spawn_worktree(worktree, model);
+        let summary = agent
+            .run_turn(prompt, on_event)
+            .await
+            .map_err(|e| format!("worktree sub-agent failed: {e:#}"))?;
+        let report = agent
+            .session
+            .messages
+            .iter()
+            .rev()
+            .find(|m| {
+                m.role == oblivion_providers::Role::Assistant
+                    && m.content.as_deref().is_some_and(|c| !c.trim().is_empty())
+            })
+            .and_then(|m| m.content.clone())
+            .unwrap_or_else(|| "(the sub-agent finished without a report)".into());
+        let mut report: String = if report.chars().count() > MAX_REPORT_CHARS {
+            report.chars().take(MAX_REPORT_CHARS).collect::<String>() + "\n[report truncated]"
+        } else {
+            report
+        };
+        if summary.hit_step_limit {
+            report.push_str(
+                "\n[note: the worktree sub-agent hit its step limit; the report may be incomplete]",
             );
         }
         Ok(report)

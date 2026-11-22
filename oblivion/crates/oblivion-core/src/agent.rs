@@ -133,6 +133,7 @@ pub struct Agent {
     /// Journal marks at the start of each turn, for `/undo`.
     turn_marks: Vec<usize>,
     subagents: Option<Arc<SubagentFactory>>,
+    worktree_manager: Option<Arc<crate::worktree::WorktreeManager>>,
 }
 
 impl Agent {
@@ -182,6 +183,7 @@ impl Agent {
             always_allowed: HashSet::new(),
             turn_marks: Vec::new(),
             subagents: None,
+            worktree_manager: None,
         }
     }
 
@@ -215,6 +217,15 @@ impl Agent {
         self.subagents = Some(Arc::new(factory));
     }
 
+    /// Enable the `worktree_task` tool (write-capable worktree sub-agents).
+    pub fn set_worktree_manager(&mut self, wm: Arc<crate::worktree::WorktreeManager>) {
+        self.worktree_manager = Some(wm);
+    }
+
+    pub fn worktree_manager(&self) -> Option<Arc<crate::worktree::WorktreeManager>> {
+        self.worktree_manager.clone()
+    }
+
     /// Check whether small-model mode is explicitly enabled or automatically active.
     pub fn is_small_model_active(&self) -> bool {
         if self.small_model {
@@ -231,6 +242,9 @@ impl Agent {
         let mut specs = self.tools.specs();
         if self.subagents.is_some() && !self.is_small_model_active() {
             specs.push(task_spec());
+            if self.worktree_manager.is_some() {
+                specs.push(crate::subagent::worktree_task_spec());
+            }
         }
         if self.is_small_model_active() {
             const CORE_TOOLS: &[&str] = &[
@@ -309,6 +323,131 @@ impl Agent {
                 let _ = tx.send(AgentEvent::Sub {
                     index,
                     label,
+                    event: Box::new(AgentEvent::Notice("finished".into())),
+                });
+                (id, text)
+            }
+        });
+        let futures: Vec<_> = futures.collect();
+        drop(tx);
+        let all = join_all(futures);
+        tokio::pin!(all);
+        let done = loop {
+            tokio::select! {
+                done = &mut all => break done,
+                Some(e) = rx.recv() => on_event(e),
+            }
+        };
+        while let Ok(e) = rx.try_recv() {
+            on_event(e);
+        }
+        results.extend(done);
+        results
+    }
+
+    /// Run every `worktree_task` call of one model turn in parallel within isolated
+    /// git worktrees, committing each subagent's changes and preparing them for review.
+    async fn run_worktree_tasks(
+        &self,
+        calls: &[oblivion_providers::ToolCall],
+        on_event: &mut (dyn FnMut(AgentEvent) + Send),
+    ) -> std::collections::HashMap<String, String> {
+        use futures_util::future::join_all;
+        let mut results = std::collections::HashMap::new();
+        let (Some(factory), Some(wm)) = (self.subagents.clone(), self.worktree_manager.clone())
+        else {
+            return results;
+        };
+        let jobs: Vec<(usize, String, String, String, Option<String>)> = calls
+            .iter()
+            .filter(|c| c.function.name == "worktree_task")
+            .enumerate()
+            .filter_map(|(i, c)| {
+                let v: Value = serde_json::from_str(&c.function.arguments).ok()?;
+                let prompt = v.get("prompt").and_then(Value::as_str)?.to_string();
+                let task_name = v
+                    .get("task_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("worktree-subagent")
+                    .to_string();
+                let model = v.get("model").and_then(Value::as_str).map(str::to_string);
+                Some((i + 1, c.id.clone(), task_name, prompt, model))
+            })
+            .collect();
+        if jobs.is_empty() {
+            return results;
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
+        let futures = jobs.into_iter().map(|(index, id, task_name, prompt, model)| {
+            let tx = tx.clone();
+            let factory = factory.clone();
+            let wm = wm.clone();
+            async move {
+                let _ = tx.send(AgentEvent::Sub {
+                    index,
+                    label: task_name.clone(),
+                    event: Box::new(AgentEvent::Notice("creating isolated git worktree".into())),
+                });
+                let wt_info = match wm.create_worktree(&task_name) {
+                    Ok(info) => info,
+                    Err(e) => {
+                        return (id, format!("Error: failed to create worktree: {e}"));
+                    }
+                };
+                let _ = tx.send(AgentEvent::Sub {
+                    index,
+                    label: task_name.clone(),
+                    event: Box::new(AgentEvent::Notice(format!(
+                        "worktree {} active on branch {}",
+                        wt_info.id, wt_info.branch
+                    ))),
+                });
+                let mut forward = |e: AgentEvent| {
+                    if !matches!(e, AgentEvent::Text(_) | AgentEvent::TextEnd) {
+                        let _ = tx.send(AgentEvent::Sub {
+                            index,
+                            label: task_name.clone(),
+                            event: Box::new(e),
+                        });
+                    }
+                };
+                let out = factory
+                    .run_worktree(&wt_info, &prompt, model.as_deref(), &mut forward)
+                    .await;
+                let commit_res = wm.commit_worktree(
+                    &wt_info.id,
+                    &format!("Implementation for subagent task: {task_name}"),
+                );
+                let diff_summary = match wm.get_diff(&wt_info.id) {
+                    Ok(diff) if !diff.trim().is_empty() => {
+                        let lines = diff.lines().count();
+                        format!("Changes: {lines} lines changed.")
+                    }
+                    _ => "No changes detected.".to_string(),
+                };
+                let text = match out {
+                    Ok(report) => {
+                        if let Err(e) = commit_res {
+                            format!(
+                                "Subagent completed in worktree {}, but commit failed: {e}\nReport:\n{report}",
+                                wt_info.id
+                            )
+                        } else {
+                            format!(
+                                "Worktree sub-agent \"{task_name}\" finished in worktree \"{}\" (branch \"{}\").\n\
+                                 Status: Ready for review.\n\
+                                 {diff_summary}\n\
+                                 Use /review {} to inspect diff or merge.\n\n\
+                                 Report:\n{report}",
+                                wt_info.id, wt_info.branch, wt_info.id
+                            )
+                        }
+                    }
+                    Err(e) => format!("Error: worktree sub-agent \"{task_name}\" failed: {e}"),
+                };
+                let _ = tx.send(AgentEvent::Sub {
+                    index,
+                    label: task_name,
                     event: Box::new(AgentEvent::Notice("finished".into())),
                 });
                 (id, text)
@@ -903,12 +1042,26 @@ impl Agent {
             }
 
             let mut task_results = self.run_tasks(&calls, on_event).await;
+            let mut wt_results = self.run_worktree_tasks(&calls, on_event).await;
 
             for call in calls {
                 summary.tool_calls += 1;
                 if let Some(text) = task_results.remove(&call.id) {
                     on_event(AgentEvent::ToolEnd {
                         name: "task".into(),
+                        preview: first_lines(&text, 2),
+                        is_error: text.starts_with("Error:"),
+                        output: truncate(&text, EVENT_OUTPUT_CHARS),
+                    });
+                    self.session
+                        .messages
+                        .push(Message::tool_result(&call.id, text));
+                    self.save();
+                    continue;
+                }
+                if let Some(text) = wt_results.remove(&call.id) {
+                    on_event(AgentEvent::ToolEnd {
+                        name: "worktree_task".into(),
                         preview: first_lines(&text, 2),
                         is_error: text.starts_with("Error:"),
                         output: truncate(&text, EVENT_OUTPUT_CHARS),
