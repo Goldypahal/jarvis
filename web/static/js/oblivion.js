@@ -30,7 +30,11 @@
     const lanes = new Map(), approvals = new Map();
 
     function getToken() {
-        return document.querySelector('meta[name="jarvis-token"]')?.content || window.JARVIS_TOKEN || "";
+        const urlToken = new URLSearchParams(window.location.search).get('t');
+        if (urlToken) return urlToken;
+        const meta = document.querySelector('meta[name="jarvis-token"]')?.content;
+        if (meta && meta !== "{{ jarvis_token }}") return meta;
+        return window.JARVIS_TOKEN || "";
     }
 
     // ---------- helpers ----------
@@ -48,6 +52,7 @@
             .replace(/`([^`]+)`/g, "<code>$1</code>")
             .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
             .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
+            .replace(/\[([^\]]+)\]\(file:\/\/+([^\s)]+)\)/g, '<a href="#" class="citation-chip" data-path="$2" title="Click to open file in system viewer">$1</a>')
             .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
     }
     function md(src) {
@@ -834,10 +839,49 @@
                 if (answer) { ev.preventDefault(); post("approve", { id, answer }); }
             }
         });
+        log.addEventListener("click", (ev) => {
+            const chip = ev.target.closest(".citation-chip, [data-open-file]");
+            if (chip) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const p = chip.dataset.path || chip.dataset.openFile;
+                const pg = chip.dataset.page ? parseInt(chip.dataset.page, 10) : null;
+                openDesktopFile(p, pg);
+            }
+        });
         autosize();
     }
 
-    window.Oblivion = { ensureStarted, send, post, isOpen, toggle, open, close };
+    async function openDesktopFile(filePath, page) {
+        if (!filePath) return;
+        let cleanPath = filePath;
+        if (/^\/[a-zA-Z]:/.test(cleanPath)) {
+            cleanPath = cleanPath.slice(1);
+        }
+        try {
+            const token = window.Oblivion?.token || new URLSearchParams(window.location.search).get('t') || '';
+            const headers = {
+                "Content-Type": "application/json",
+                ...(token ? { "x-oblivion-token": token } : {})
+            };
+            const res = await fetch("/api/oblivion/files/open", {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ path: cleanPath, page: page || null })
+            });
+            if (res.ok) {
+                const data = await res.json();
+                note(`Opened file in desktop viewer: ${data.path || cleanPath}`, "ok", "✓");
+            } else {
+                const err = await res.json().catch(() => ({ error: res.statusText }));
+                note(`Could not open file: ${err.error || res.statusText}`, "err", "✗");
+            }
+        } catch (err) {
+            note(`Error opening file: ${err.message}`, "err", "✗");
+        }
+    }
+
+    window.Oblivion = { ensureStarted, send, post, isOpen, toggle, open, close, openFile: openDesktopFile };
     window.OblivionPanel = window.Oblivion;
     window.JarvisApprovals = {
         getActive() {

@@ -35,11 +35,20 @@
         });
     }
 
+    function getToken() {
+        return document.querySelector('meta[name="jarvis-token"]')?.content
+            || window.Oblivion?.token
+            || new URLSearchParams(window.location.search).get('t')
+            || window.JARVIS_TOKEN
+            || '';
+    }
+
     async function loadFiles() {
         try {
-            const token = window.Oblivion?.token || new URLSearchParams(window.location.search).get('t') || '';
-            const headers = token ? { 'x-oblivion-token': token } : {};
-            const res = await fetch('/api/oblivion/dashboard', { headers });
+            const token = getToken();
+            const headers = token ? { 'X-Jarvis-Token': token, 'x-oblivion-token': token } : {};
+            const url = token ? `/api/oblivion/dashboard?t=${encodeURIComponent(token)}` : '/api/oblivion/dashboard';
+            const res = await fetch(url, { headers });
             if (res.ok) {
                 const data = await res.json();
                 filesData = data.recent_files || [];
@@ -126,12 +135,34 @@
                     </div>
                 </div>
                 <div class="file-card-actions">
+                    <button class="file-action-btn open-file-btn" title="Open in default desktop viewer" data-path="${escapeHtml(f.path)}">Open</button>
                     <button class="file-action-btn view-file-btn" title="Inspect with Oblivion" data-path="${escapeHtml(f.path)}">Inspect</button>
                 </div>
             </div>
         `).join('');
 
         // Attach action handlers
+        container.querySelectorAll('.open-file-btn').forEach(btn => {
+            btn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                const path = btn.dataset.path;
+                if (window.Oblivion?.openFile) {
+                    window.Oblivion.openFile(path);
+                } else {
+                    const token = window.Oblivion?.token || new URLSearchParams(window.location.search).get('t') || '';
+                    const headers = {
+                        "Content-Type": "application/json",
+                        ...(token ? { "x-oblivion-token": token } : {})
+                    };
+                    await fetch('/api/oblivion/files/open', {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({ path })
+                    });
+                }
+            });
+        });
+
         container.querySelectorAll('.view-file-btn').forEach(btn => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();

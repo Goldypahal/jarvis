@@ -760,6 +760,8 @@ async fn run() -> Result<()> {
             root.to_string_lossy(),
         ));
         tools.add_provider(memory_tools);
+        let knowledge_tools = Arc::new(oblivion_store::KnowledgeTools::new(store.clone()));
+        tools.add_provider(knowledge_tools);
         Agent::new(
             router,
             tools,
@@ -890,6 +892,9 @@ async fn run() -> Result<()> {
                         ws.to_string_lossy(),
                     ));
                     tools.add_provider(memory_tools);
+                    let knowledge_tools =
+                        Arc::new(oblivion_store::KnowledgeTools::new(store_clone.clone()));
+                    tools.add_provider(knowledge_tools);
                     let mut ag = Agent::new(
                         router_shared.share(),
                         tools,

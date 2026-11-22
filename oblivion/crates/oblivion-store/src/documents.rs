@@ -77,6 +77,26 @@ pub struct DocumentSearchResult {
     pub content: String,
     pub snippet: String,
     pub score: f64,
+    pub citation: String,
+}
+
+/// Construct human-readable file and page citation.
+pub fn format_citation(file_name: &str, page_number: Option<i64>, section: Option<&str>) -> String {
+    if let Some(p) = page_number {
+        if let Some(sec) = section {
+            if sec.starts_with("Slide ") || sec.starts_with("Page ") {
+                format!("{} ({})", file_name, sec)
+            } else {
+                format!("{} (p. {}, {})", file_name, p, sec)
+            }
+        } else {
+            format!("{} (p. {})", file_name, p)
+        }
+    } else if let Some(sec) = section {
+        format!("{} [{}]", file_name, sec)
+    } else {
+        file_name.to_string()
+    }
 }
 
 /// Statistics from an incremental indexing pass.

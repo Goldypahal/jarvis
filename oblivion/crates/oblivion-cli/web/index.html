@@ -118,6 +118,9 @@ textarea { flex: 1; border: 0; background: transparent; resize: none; outline: n
 .suggest div.on, .suggest div:hover { background: var(--panel-2); color: var(--accent); }
 .image-tray { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .image-chip { position: relative; border-radius: 6px; border: 1px solid var(--line); padding: 2px; }
+.citation-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; margin: 1px 2px; border-radius: 6px; font-size: 0.88em; font-weight: 500; text-decoration: none; cursor: pointer; background: var(--card); color: var(--accent); border: 1px solid var(--line); transition: transform 0.12s, background 0.12s; vertical-align: baseline; }
+.citation-chip:hover { background: var(--accent); color: #fff !important; transform: translateY(-1px); }
+.citation-chip::before { content: "📄"; font-size: 0.9em; }
 .image-chip img { width: 44px; height: 44px; object-fit: cover; display: block; border-radius: 4px; }
 .image-chip .remove { position: absolute; top: -5px; right: -5px; width: 16px; height: 16px; background: #ff453a; color: #fff; border: 0; border-radius: 50%; font-size: 10px; cursor: pointer; display: grid; place-items: center; }
 .msg.user .user-imgs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
@@ -238,6 +241,7 @@ function inline(s) {
     .replace(/`([^`]+)`/g, "<code>$1</code>")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
+    .replace(/\[([^\]]+)\]\(file:\/\/+([^\s)]+)\)/g, '<a href="#" class="citation-chip" data-path="$2" title="Click to open file in system viewer">$1</a>')
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
 }
 function md(src) {
@@ -645,6 +649,41 @@ window.addEventListener("drop", (ev) => {
     }
   }
   if (handled) ev.preventDefault();
+});
+
+async function openDesktopFile(filePath, page) {
+  if (!filePath) return;
+  let cleanPath = filePath;
+  if (/^\/[a-zA-Z]:/.test(cleanPath)) {
+    cleanPath = cleanPath.slice(1);
+  }
+  try {
+    const res = await fetch("/api/files/open", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-oblivion-token": token },
+      body: JSON.stringify({ path: cleanPath, page: page || null })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      note(`Opened file in desktop application: ${data.path || cleanPath}`, "ok", "✓");
+    } else {
+      const err = await res.json().catch(() => ({ error: res.statusText }));
+      note(`Could not open file: ${err.error || res.statusText}`, "err", "✗");
+    }
+  } catch (err) {
+    note(`Error opening file: ${err.message}`, "err", "✗");
+  }
+}
+
+log.addEventListener("click", (ev) => {
+  const chip = ev.target.closest(".citation-chip, [data-open-file]");
+  if (chip) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const p = chip.dataset.path || chip.dataset.openFile;
+    const pg = chip.dataset.page ? parseInt(chip.dataset.page, 10) : null;
+    openDesktopFile(p, pg);
+  }
 });
 
 if (!token) note("No access token in the address. Open the link Oblivion printed in the terminal.", "err", "✗");

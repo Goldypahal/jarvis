@@ -5,6 +5,7 @@
 pub mod approval;
 pub mod documents;
 pub mod embedding;
+pub mod knowledge_tools;
 pub mod memory;
 pub mod migrations;
 pub mod schedule;
@@ -17,6 +18,7 @@ pub use documents::{
     DocumentChunk, DocumentCollection, DocumentSearchResult, IndexStats, IndexedDocument,
 };
 pub use embedding::{EmbedFuture, Embedder, MockEmbedder, OllamaEmbedder};
+pub use knowledge_tools::KnowledgeTools;
 pub use memory::{Memory, MemoryFilter, NewMemory};
 pub use schedule::{
     NewScheduledTask, ScheduledTask, StarterAutomation, UpdateScheduledTask, STARTER_AUTOMATIONS,
@@ -1142,18 +1144,23 @@ impl Store {
         let param_refs: Vec<&dyn rusqlite::ToSql> = dyn_params.iter().map(|b| b.as_ref()).collect();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(param_refs.as_slice(), |r| {
+            let file_name: String = r.get(5)?;
+            let page_number: Option<i64> = r.get(6)?;
+            let section: Option<String> = r.get(7)?;
+            let citation = documents::format_citation(&file_name, page_number, section.as_deref());
             Ok(DocumentSearchResult {
                 chunk_id: r.get(0)?,
                 document_id: r.get(1)?,
                 collection_id: r.get(2)?,
                 collection_name: r.get(3)?,
                 file_path: r.get(4)?,
-                file_name: r.get(5)?,
-                page_number: r.get(6)?,
-                section: r.get(7)?,
+                file_name,
+                page_number,
+                section,
                 content: r.get(8)?,
                 snippet: r.get(9)?,
                 score: r.get(10)?,
+                citation,
             })
         })?;
 
@@ -1170,7 +1177,7 @@ impl Store {
         query: &str,
         limit: usize,
     ) -> Result<Vec<DocumentSearchResult>> {
-        let fts_results = self.search_documents_fts(collection_id, query, limit)?;
+        let fts_results = self.search_documents_fts(collection_id, query, limit * 2)?;
 
         let embedder_guard = self.embedder.read().unwrap();
         if let Some(ref emb) = *embedder_guard {
@@ -1224,12 +1231,13 @@ impl Store {
                     }
                     let chunk_vec = bytes_to_vector(&emb_blob);
                     let sim = cosine_similarity(&query_vec, &chunk_vec);
-                    if sim > 0.3 {
-                        let snippet = if content.len() > 150 {
-                            format!("{}...", &content[..150])
+                    if sim > 0.1 {
+                        let snippet = if content.len() > 180 {
+                            format!("{}...", &content[..180])
                         } else {
                             content.clone()
                         };
+                        let citation = documents::format_citation(&fname, pnum, sec.as_deref());
                         scored_chunks.push((
                             DocumentSearchResult {
                                 chunk_id,
@@ -1243,6 +1251,7 @@ impl Store {
                                 content,
                                 snippet,
                                 score: sim as f64,
+                                citation,
                             },
                             sim,
                         ));
@@ -1252,22 +1261,49 @@ impl Store {
                 if !scored_chunks.is_empty() {
                     scored_chunks
                         .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-                    let mut combined = fts_results;
-                    for (item, _) in scored_chunks {
-                        if !combined
-                            .iter()
-                            .any(|existing| existing.chunk_id == item.chunk_id)
+
+                    // Reciprocal Rank Fusion (RRF) with k = 60
+                    const K: f64 = 60.0;
+                    let mut rrf_map: std::collections::HashMap<
+                        String,
+                        (DocumentSearchResult, f64),
+                    > = std::collections::HashMap::new();
+
+                    for (rank, fts_hit) in fts_results.into_iter().enumerate() {
+                        let rrf_score = 1.0 / (K + rank as f64 + 1.0);
+                        rrf_map.insert(fts_hit.chunk_id.clone(), (fts_hit, rrf_score));
+                    }
+
+                    for (rank, (vec_hit, _sim)) in scored_chunks.into_iter().enumerate() {
+                        let vec_rrf = 1.0 / (K + rank as f64 + 1.0);
+                        if let Some((existing_hit, existing_score)) =
+                            rrf_map.get_mut(&vec_hit.chunk_id)
                         {
-                            combined.push(item);
+                            *existing_score += vec_rrf;
+                            existing_hit.score = *existing_score;
+                        } else {
+                            let mut item = vec_hit;
+                            item.score = vec_rrf;
+                            rrf_map.insert(item.chunk_id.clone(), (item, vec_rrf));
                         }
                     }
+
+                    let mut combined: Vec<DocumentSearchResult> =
+                        rrf_map.into_values().map(|(hit, _)| hit).collect();
+                    combined.sort_by(|a, b| {
+                        b.score
+                            .partial_cmp(&a.score)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
                     combined.truncate(limit);
                     return Ok(combined);
                 }
             }
         }
 
-        Ok(fts_results)
+        let mut results = fts_results;
+        results.truncate(limit);
+        Ok(results)
     }
 }
 
@@ -2303,6 +2339,20 @@ mod tests {
         assert_eq!(results[0].file_name, "whitepaper.md");
         assert_eq!(results[0].section.as_deref(), Some("Distributed Consensus"));
         assert!(results[0].content.contains("Raft and Paxos"));
+        assert_eq!(
+            results[0].citation,
+            "whitepaper.md (p. 1, Distributed Consensus)"
+        );
+
+        // 3b. Hybrid Search with RRF
+        let hybrid = st
+            .search_documents_hybrid(Some(&col.id), "consensus", 5)
+            .unwrap();
+        assert_eq!(hybrid.len(), 1);
+        assert_eq!(
+            hybrid[0].citation,
+            "whitepaper.md (p. 1, Distributed Consensus)"
+        );
 
         // 4. Verify incremental skip
         let stats_second = st.index_collection(&col.id).unwrap();

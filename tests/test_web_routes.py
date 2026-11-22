@@ -682,5 +682,43 @@ def test_oblivion_collections_routes(client, auth_headers, monkeypatch):
     assert r_del.get_json()["deleted"] is True
 
 
+def test_oblivion_files_open_route(client, auth_headers, monkeypatch):
+    """Test /api/oblivion/files/open proxy route with authentication and mock responses."""
+    class FakeFilesBridge:
+        def post(self, path, body):
+            if path == "/api/files/open":
+                if not body or "path" not in body or not body.get("path"):
+                    return 400, json.dumps({"error": "missing path"})
+                p = body["path"]
+                if "nonexistent" in p:
+                    return 404, json.dumps({"error": "file not found"})
+                if p.endswith(".exe") or p.endswith(".bat"):
+                    return 403, json.dumps({"error": "executable files cannot be opened"})
+                return 200, json.dumps({"opened": True, "path": p})
+            return 404, json.dumps({"error": "not found"})
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeFilesBridge())
+
+    # 1. Unauthorized
+    assert client.post("/api/oblivion/files/open", json={"path": "doc.pdf"}).status_code == 403
+
+    # 2. Missing body / path -> 400
+    r_bad = client.post("/api/oblivion/files/open", headers=auth_headers, json={})
+    assert r_bad.status_code == 400
+
+    # 3. Nonexistent file -> 404
+    r_notfound = client.post("/api/oblivion/files/open", headers=auth_headers, json={"path": "nonexistent.pdf"})
+    assert r_notfound.status_code == 404
+
+    # 4. Executable file -> 403
+    r_exe = client.post("/api/oblivion/files/open", headers=auth_headers, json={"path": "hack.exe"})
+    assert r_exe.status_code == 403
+
+    # 5. Valid file -> 200
+    r_ok = client.post("/api/oblivion/files/open", headers=auth_headers, json={"path": "D:/Jarvis/docs/whitepaper.md"})
+    assert r_ok.status_code == 200
+    assert r_ok.get_json()["opened"] is True
+
+
 def false_or_true(val):
     return val

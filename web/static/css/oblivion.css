@@ -1861,6 +1861,34 @@ body[data-theme="black"] .routing-target-tag.local-target {
 .ob-image-chip .ob-chip-remove:hover {
     transform: scale(1.15);
 }
+
+/* Document & citation chips (Month 7) */
+.citation-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    margin: 1px 3px;
+    border-radius: 6px;
+    font-size: 0.88em;
+    font-weight: 500;
+    text-decoration: none;
+    cursor: pointer;
+    background: var(--ob-card, rgba(0, 120, 212, 0.1));
+    color: var(--ob-accent, #0078d4);
+    box-shadow: 0 0 0 1px var(--ob-line, rgba(0, 120, 212, 0.25));
+    transition: transform 0.12s ease, background 0.12s ease, color 0.12s ease;
+    vertical-align: baseline;
+}
+.citation-chip:hover {
+    background: var(--ob-accent, #0078d4);
+    color: #ffffff !important;
+    transform: translateY(-1px);
+}
+.citation-chip::before {
+    content: "📄";
+    font-size: 0.9em;
+}
 .ob-attach-btn,
 .ob-screen-btn {
     width: 30px;

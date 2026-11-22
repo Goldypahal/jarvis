@@ -418,6 +418,7 @@ def register(app, bridge=None, allowed_port=None, token=None):
 
         client_token = (
             request.headers.get("X-Jarvis-Token")
+            or request.headers.get("x-oblivion-token")
             or request.args.get("t")
             or request.args.get("token")
         )
@@ -1111,6 +1112,11 @@ def register(app, bridge=None, allowed_port=None, token=None):
         path = f"/api/collections/search?{q_args}" if q_args else "/api/collections/search"
         code, text, ct = b.request("GET", path)
         return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/files/open", methods=["POST"])
+    @app.route("/api/files/open", methods=["POST"])
+    def oblivion_files_open():
+        return forward("/api/files/open")
 
     return bridge
 

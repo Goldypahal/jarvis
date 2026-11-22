@@ -784,6 +784,8 @@ pub fn router(state: WebState) -> Router {
             "/api/oblivion/collections/search",
             get(search_collections_handler),
         )
+        .route("/api/files/open", post(open_file_handler))
+        .route("/api/oblivion/files/open", post(open_file_handler))
         .with_state(state)
 }
 
@@ -3187,13 +3189,154 @@ async fn search_collections_handler(
     let limit = params.limit.unwrap_or(10).clamp(1, 50);
     match st
         .store
-        .search_documents_fts(params.collection.as_deref(), &query_str, limit)
+        .search_documents_hybrid(params.collection.as_deref(), &query_str, limit)
     {
         Ok(hits) => Ok(Json(hits)),
         Err(e) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),
         )),
+    }
+}
+
+#[derive(Deserialize)]
+struct OpenFilePayload {
+    path: String,
+    #[allow(dead_code)]
+    page: Option<i64>,
+}
+
+/// Safely open a file using the desktop operating system's default viewer.
+pub fn open_file_in_os(path: &std::path::Path) -> std::io::Result<()> {
+    if std::env::var("OBLIVION_DRY_RUN_OPEN_FILE").is_ok() || cfg!(test) {
+        return Ok(());
+    }
+    let path_str = path.to_string_lossy();
+    if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path_str])
+            .spawn()
+            .map(|_| ())
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+            .arg(&*path_str)
+            .spawn()
+            .map(|_| ())
+    } else {
+        std::process::Command::new("xdg-open")
+            .arg(&*path_str)
+            .spawn()
+            .map(|_| ())
+    }
+}
+
+async fn open_file_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Json(payload): Json<OpenFilePayload>,
+) -> impl IntoResponse {
+    if !st.authorized(&headers, &HashMap::new()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        )
+            .into_response();
+    }
+
+    let trimmed = payload.path.trim();
+    if trimmed.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "missing path"})),
+        )
+            .into_response();
+    }
+
+    // Strip file:// prefix if present
+    let raw_path = trimmed
+        .strip_prefix("file:///")
+        .or_else(|| trimmed.strip_prefix("file://"))
+        .unwrap_or(trimmed);
+
+    let target_path = std::path::Path::new(raw_path);
+    let canonical = match std::fs::canonicalize(target_path) {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": format!("file not found: {e}")})),
+            )
+                .into_response();
+        }
+    };
+
+    if !canonical.is_file() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "target is not a regular file"})),
+        )
+            .into_response();
+    }
+
+    // Security check: Block executable files
+    if let Some(ext) = canonical.extension().and_then(|s| s.to_str()) {
+        let ext_lower = ext.to_ascii_lowercase();
+        const BLOCKED_EXTS: &[&str] = &[
+            "exe", "bat", "cmd", "ps1", "vbs", "sh", "msi", "scr", "com", "reg", "pif", "cpl",
+        ];
+        if BLOCKED_EXTS.contains(&ext_lower.as_str()) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({"error": "executable files cannot be opened"})),
+            )
+                .into_response();
+        }
+    }
+
+    // Security check: Target must be inside an indexed collection or current workspace
+    let mut allowed = false;
+    if let Ok(collections) = st.store.list_collections() {
+        for col in collections {
+            if let Ok(col_canon) = std::fs::canonicalize(&col.folder_path) {
+                if canonical.starts_with(&col_canon) {
+                    allowed = true;
+                    break;
+                }
+            }
+        }
+    }
+    if !allowed {
+        if let Ok(cwd_canon) = std::fs::canonicalize(std::env::current_dir().unwrap_or_default()) {
+            if canonical.starts_with(&cwd_canon) {
+                allowed = true;
+            }
+        }
+    }
+
+    if !allowed {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "access denied: file is outside collection folders and workspace"
+            })),
+        )
+            .into_response();
+    }
+
+    match open_file_in_os(&canonical) {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "opened": true,
+                "path": canonical.to_string_lossy(),
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("failed to open file: {e}")})),
+        )
+            .into_response(),
     }
 }
 
@@ -5470,8 +5613,9 @@ mod live {
 
         let docs_dir = dir.path().join("papers");
         std::fs::create_dir_all(&docs_dir).unwrap();
+        let doc_file = docs_dir.join("quantum_algorithms.md");
         std::fs::write(
-            docs_dir.join("quantum_algorithms.md"),
+            &doc_file,
             "# Quantum Optimization\n\nQAOA and VQE algorithms for combinatorial problems.\n",
         )
         .unwrap();
@@ -5575,7 +5719,7 @@ mod live {
         assert_eq!(docs.len(), 1);
         assert_eq!(docs[0].file_name, "quantum_algorithms.md");
 
-        // 7. Search across collections
+        // 7. Search across collections (hybrid search with citations)
         let res = client
             .get(format!("{base}/api/collections/search?q=combinatorial"))
             .header("x-oblivion-token", token)
@@ -5588,8 +5732,71 @@ mod live {
         assert_eq!(results[0].file_name, "quantum_algorithms.md");
         assert_eq!(results[0].collection_name, "Quantum Papers");
         assert!(results[0].content.contains("QAOA and VQE"));
+        assert_eq!(
+            results[0].citation,
+            "quantum_algorithms.md (p. 1, Quantum Optimization)"
+        );
 
-        // 8. Delete collection
+        // 8. Open file endpoint security and success
+        // 8a. Unauthorized
+        let res = client
+            .post(format!("{base}/api/files/open"))
+            .json(&serde_json::json!({ "path": doc_file.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // 8b. Non-existent file -> 404
+        let res = client
+            .post(format!("{base}/api/files/open"))
+            .header("x-oblivion-token", token)
+            .json(
+                &serde_json::json!({ "path": docs_dir.join("nonexistent.pdf").to_string_lossy() }),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // 8c. Executable file -> 403 Forbidden
+        let script_file = docs_dir.join("danger.bat");
+        std::fs::write(&script_file, "@echo off\n").unwrap();
+        let res = client
+            .post(format!("{base}/api/files/open"))
+            .header("x-oblivion-token", token)
+            .json(&serde_json::json!({ "path": script_file.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // 8d. File outside collection folders & workspace -> 403 Forbidden
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside_file = outside_dir.path().join("secret.txt");
+        std::fs::write(&outside_file, "secret").unwrap();
+        let res = client
+            .post(format!("{base}/api/files/open"))
+            .header("x-oblivion-token", token)
+            .json(&serde_json::json!({ "path": outside_file.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // 8e. Valid document inside collection folder -> 200 OK
+        let res = client
+            .post(format!("{base}/api/files/open"))
+            .header("x-oblivion-token", token)
+            .json(&serde_json::json!({ "path": doc_file.to_string_lossy() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let open_res: serde_json::Value = res.json().await.unwrap();
+        assert_eq!(open_res["opened"], true);
+
+        // 9. Delete collection
         let res = client
             .delete(format!("{base}/api/collections/{col_id}"))
             .header("x-oblivion-token", token)
