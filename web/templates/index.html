@@ -174,6 +174,9 @@
                     <span class="icon-label">Case Studies</span>
                 </div>
 
+                <!-- Custom Collections Dynamic Icons -->
+                <div id="custom-collections-icons" style="display:contents"></div>
+
                 <!-- Icon 6: Customizable / Add New Icon -->
                 <div class="desktop-icon-item add-icon-item" id="add-custom-icon-btn">
                     <div class="icon-img-box add-box">+</div>
@@ -587,7 +590,7 @@
     </div>
 
     <!-- ==========================================================================
-         5d. Files Created & Workspace Collections Modal (#filesModal) (B7)
+         5d. Files Created & Workspace Collections Modal (#filesModal) (B7 & Month 7)
          ========================================================================== -->
     <div id="filesModal" class="split-modal-overlay">
         <div class="split-window-frame files-window-frame">
@@ -598,39 +601,125 @@
                     <button class="tl tl-min" title="Minimize"></button>
                     <button class="tl tl-max" title="Maximize"></button>
                 </div>
-                <div class="split-frame-title" id="files-modal-title">Files</div>
+                <div class="split-frame-title" id="files-modal-title">Collections &amp; Documents</div>
                 <div class="files-header-actions">
-                    <span id="files-modal-count-badge" class="split-frame-badge">0 files</span>
+                    <button id="add-collection-btn" class="file-action-btn add-col-header-btn" title="Index a new folder as Knowledge Collection">+ Add Collection</button>
+                    <span id="files-modal-count-badge" class="split-frame-badge">0 collections</span>
                 </div>
             </div>
 
-            <!-- Files Window Body -->
+            <!-- Files & Collections Window Body -->
             <div class="files-window-body">
-                <!-- Toolbar: Filter Pills, Search -->
-                <div class="files-toolbar">
-                    <div class="files-filter-pills" id="files-filter-pills">
-                        <button class="files-pill active" data-filter="all">All Files</button>
-                        <button class="files-pill" data-filter="paper">Research Papers</button>
-                        <button class="files-pill" data-filter="picture">Pictures</button>
-                        <button class="files-pill" data-filter="document">Documents</button>
-                        <button class="files-pill" data-filter="notebook">Notebooks &amp; Notes</button>
-                        <button class="files-pill" data-filter="case-study">Case Studies</button>
-                        <button class="files-pill" data-filter="code">Code</button>
-                    </div>
-                    <div class="files-search-box">
+                <!-- Top View Switcher Tabs -->
+                <div class="files-view-tabs" id="files-view-tabs">
+                    <button class="files-tab-btn active" data-tab="collections">📁 Knowledge Collections</button>
+                    <button class="files-tab-btn" data-tab="workspace">📄 Workspace Files</button>
+                </div>
+
+                <!-- Collections View Panel -->
+                <div id="collections-view-panel" class="collections-panel-view">
+                    <!-- Collections Search Box -->
+                    <div class="collections-search-bar">
                         <span class="search-icon">🔍</span>
-                        <input type="search" id="files-search-input" placeholder="Search files by name or path..." autocomplete="off">
+                        <input type="search" id="collections-search-input" placeholder="Search across indexed documents with citations..." autocomplete="off">
+                        <button id="collections-search-clear" class="search-clear-btn" style="display:none">✕</button>
+                    </div>
+
+                    <!-- Search Results Box -->
+                    <div id="collections-search-results" class="collections-search-results" style="display:none">
+                        <div class="section-subhead">Search Results with Citations</div>
+                        <div id="collections-search-items" class="search-results-list"></div>
+                    </div>
+
+                    <!-- Collections Main Content: Cards Grid & Document Details -->
+                    <div id="collections-main-content" class="collections-main-scroll">
+                        <div id="collections-cards-grid" class="collections-grid">
+                            <div class="files-empty-state">
+                                <div class="empty-icon">📁</div>
+                                <div class="empty-text">Loading collections...</div>
+                            </div>
+                        </div>
+
+                        <!-- Collection Document Viewer Detail View -->
+                        <div id="collection-detail-section" class="collection-detail-box" style="display:none">
+                            <div class="detail-header">
+                                <div class="detail-title-group">
+                                    <button id="close-detail-btn" class="back-link">← Back to collections</button>
+                                    <h3 id="detail-collection-name" class="detail-name">Collection Documents</h3>
+                                    <span id="detail-collection-path" class="detail-path"></span>
+                                </div>
+                                <div class="detail-actions">
+                                    <button id="detail-reindex-btn" class="file-action-btn" title="Trigger incremental re-indexing">🔄 Re-index</button>
+                                    <button id="detail-delete-btn" class="file-action-btn danger" title="Remove collection">🗑️ Delete</button>
+                                </div>
+                            </div>
+                            <div id="collection-docs-list" class="collection-docs-grid">
+                                <div class="files-empty-state">
+                                    <div class="empty-text">No documents in this collection.</div>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
-                <!-- Files List Container -->
-                <div class="files-list-scroll">
-                    <div id="files-items-container" class="files-cards-grid">
-                        <div class="files-empty-state">
-                            <div class="empty-icon">📁</div>
-                            <div class="empty-text">Loading workspace files...</div>
+                <!-- Workspace Files Panel -->
+                <div id="workspace-files-panel" class="workspace-panel-view" style="display:none">
+                    <!-- Toolbar: Filter Pills, Search -->
+                    <div class="files-toolbar">
+                        <div class="files-filter-pills" id="files-filter-pills">
+                            <button class="files-pill active" data-filter="all">All Files</button>
+                            <button class="files-pill" data-filter="paper">Research Papers</button>
+                            <button class="files-pill" data-filter="picture">Pictures</button>
+                            <button class="files-pill" data-filter="document">Documents</button>
+                            <button class="files-pill" data-filter="notebook">Notebooks &amp; Notes</button>
+                            <button class="files-pill" data-filter="case-study">Case Studies</button>
+                            <button class="files-pill" data-filter="code">Code</button>
+                        </div>
+                        <div class="files-search-box">
+                            <span class="search-icon">🔍</span>
+                            <input type="search" id="files-search-input" placeholder="Search workspace files by name..." autocomplete="off">
                         </div>
                     </div>
+
+                    <!-- Files List Container -->
+                    <div class="files-list-scroll">
+                        <div id="files-items-container" class="files-cards-grid">
+                            <div class="files-empty-state">
+                                <div class="empty-icon">📁</div>
+                                <div class="empty-text">Loading workspace files...</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================================================
+         5d-2. Add Knowledge Collection Modal (#addCollectionModal) (Month 7)
+         ========================================================================== -->
+    <div id="addCollectionModal" class="split-modal-overlay">
+        <div class="split-window-frame add-collection-frame">
+            <div class="split-frame-header">
+                <div class="traffic-lights">
+                    <button class="tl tl-close" id="close-add-collection-btn" title="Close"></button>
+                </div>
+                <div class="split-frame-title">Add Knowledge Collection</div>
+            </div>
+            <div class="add-collection-body">
+                <div class="form-group">
+                    <label for="new-col-name">Collection Name</label>
+                    <input type="text" id="new-col-name" placeholder="e.g. Research Papers, System Architecture" autocomplete="off">
+                </div>
+                <div class="form-group">
+                    <label for="new-col-path">Folder Path</label>
+                    <input type="text" id="new-col-path" placeholder="e.g. docs, papers, D:\Documents\Research" autocomplete="off">
+                    <small class="field-hint">PDF, Word (.docx), PowerPoint (.pptx), Markdown (.md), and code files will be indexed incrementally with citations.</small>
+                </div>
+                <div id="add-col-error" class="form-error" style="display:none"></div>
+                <div class="form-actions">
+                    <button id="cancel-add-col-btn" class="modal-secondary-btn">Cancel</button>
+                    <button id="submit-add-col-btn" class="modal-primary-btn">Create &amp; Index</button>
                 </div>
             </div>
         </div>

@@ -162,17 +162,29 @@ function initDesktopIcons() {
     iconItems.forEach(item => {
         item.addEventListener('click', () => {
             const action = item.dataset.action;
-            const categoryMap = {
-                'open-research': 'paper',
-                'open-pictures': 'picture',
-                'open-docs': 'document',
-                'open-notebook': 'notebook',
-                'open-casestudies': 'case-study'
-            };
-            if (categoryMap[action] && window.FilesManager?.openWithFilter) {
-                window.FilesManager.openWithFilter(categoryMap[action]);
+            if (action === 'open-research') {
+                if (window.FilesManager?.openCollection) {
+                    window.FilesManager.openCollection('Research Papers');
+                } else if (window.FilesManager?.openWithFilter) {
+                    window.FilesManager.openWithFilter('paper');
+                }
+            } else if (action === 'open-docs') {
+                if (window.FilesManager?.openCollection) {
+                    window.FilesManager.openCollection('Documents Shared');
+                } else if (window.FilesManager?.openWithFilter) {
+                    window.FilesManager.openWithFilter('document');
+                }
             } else {
-                openSplitModalWithContext(action);
+                const categoryMap = {
+                    'open-pictures': 'picture',
+                    'open-notebook': 'notebook',
+                    'open-casestudies': 'case-study'
+                };
+                if (categoryMap[action] && window.FilesManager?.openWithFilter) {
+                    window.FilesManager.openWithFilter(categoryMap[action]);
+                } else {
+                    openSplitModalWithContext(action);
+                }
             }
         });
     });

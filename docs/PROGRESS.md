@@ -94,7 +94,7 @@ Current milestone: **Month 6 — automations and connectors → v1.5** · Branch
 ## Month 7 — your documents as knowledge
 - [x] Incremental background indexer (PDF, Word, PowerPoint, Markdown, code) — 2026-11-22, cargo test: 228 passed; pytest: 92 passed; clippy: 0 warnings; SQLite schema v7, lopdf/zip/sha2 parsers (PDF, DOCX, PPTX, MD, Code, Text) preserving page/slide/line citations, incremental hashing and mtime change detection, /collections and /index CLI commands, and REST endpoints
 - [x] Hybrid search with file/page citations; click opens the file — 2026-11-22, cargo test: 228 passed; pytest: 93 passed; clippy: 0 warnings; node check: clean; browser subagent UI test verified (light & dark); Reciprocal Rank Fusion hybrid search combining BM25 keyword matching and vector embeddings, file & page/slide citations formatting, POST /api/files/open with executable blocking and folder boundary security, citation chips in chat and desktop Files modal with click to open
-- [ ] Collections on the desktop (Research Papers / Documents icons become real)
+- [x] Collections on the desktop (Research Papers / Documents icons become real) — 2026-11-22, cargo test: 228 passed; pytest: 93 passed; clippy: 0 warnings; node check: clean; browser subagent UI test verified (light & dark); Research Papers & Documents desktop icons open real collections with document stats, path, and action buttons; collection detail drawer with indexed documents and Open/Inspect actions; Add Collection modal with incremental indexing and dynamic desktop folder icons
 - [ ] Research skill uses local documents first
 - [ ] 15 document Q&A evals; milestone check
 
