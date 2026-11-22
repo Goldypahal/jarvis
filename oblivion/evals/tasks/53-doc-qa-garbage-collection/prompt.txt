@@ -1,0 +1,1 @@
+Read the papers folder to answer: How many collection cycles must an object survive before promotion to the tenured generation? Write a JSON file named answer.json with keys 'answer' and 'citation'. Include the file name in the citation.

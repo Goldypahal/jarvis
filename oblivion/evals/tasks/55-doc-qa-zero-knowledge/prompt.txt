@@ -1,0 +1,1 @@
+Read the papers folder to answer: What secret toxic waste parameter must be securely destroyed in a zk-SNARK trusted setup? Write a JSON file named answer.json with keys 'answer' and 'citation'. Include the file name in the citation.

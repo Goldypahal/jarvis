@@ -75,7 +75,7 @@ fn sanitize_fts5_query(query: &str) -> String {
             }
             continue;
         }
-        for part in word.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
+        for part in word.split(|c: char| !c.is_alphanumeric() && c != '_') {
             let clean = part.trim();
             if !clean.is_empty() && clean != "OR" {
                 terms.push(format!("{clean}*"));
@@ -239,7 +239,7 @@ fn sanitize_fts5_or_query(query: &str) -> String {
     ];
 
     let mut terms = Vec::new();
-    for word in query.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
+    for word in query.split(|c: char| !c.is_alphanumeric() && c != '_') {
         let w = word.trim().to_lowercase();
         if w.len() > 1 && !STOPWORDS.contains(&w.as_str()) {
             terms.push(format!("{w}*"));
@@ -1116,7 +1116,14 @@ impl Store {
         query: &str,
         limit: usize,
     ) -> Result<Vec<DocumentSearchResult>> {
-        let sanitized = sanitize_fts5_query(query);
+        let sanitized = {
+            let or_q = sanitize_fts5_or_query(query);
+            if !or_q.is_empty() {
+                or_q
+            } else {
+                sanitize_fts5_query(query)
+            }
+        };
         if sanitized.is_empty() {
             return Ok(Vec::new());
         }

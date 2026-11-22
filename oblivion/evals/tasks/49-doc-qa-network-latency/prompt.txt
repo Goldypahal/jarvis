@@ -1,0 +1,1 @@
+Read the papers folder to answer: How many round trips does TLS 1.3 session resumption require for early application data transmission? Write a JSON file named answer.json with keys 'answer' and 'citation'. Include the file name in the citation.

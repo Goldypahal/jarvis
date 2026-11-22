@@ -19,7 +19,7 @@ TASKS_DIR = REPO_ROOT / "oblivion" / "evals" / "tasks"
 def test_evals_count_and_structure():
     assert TASKS_DIR.is_dir(), f"Tasks directory not found: {TASKS_DIR}"
     tasks = sorted([p for p in TASKS_DIR.iterdir() if p.is_dir()])
-    assert len(tasks) == 45, f"Expected 45 tasks, found {len(tasks)}: {[t.name for t in tasks]}"
+    assert len(tasks) == 60, f"Expected 60 tasks, found {len(tasks)}: {[t.name for t in tasks]}"
 
     for task in tasks:
         prompt_file = task / "prompt.txt"
@@ -133,6 +133,35 @@ def test_vision_tasks_categories():
         assert tdir.is_dir(), f"Missing vision task: {name}"
         assert (tdir / "prompt.txt").is_file(), f"Missing prompt.txt in {name}"
         assert (tdir / "workspace").is_dir(), f"Missing workspace in {name}"
+        assert (tdir / "hidden" / "test_hidden.py").is_file(), f"Missing test_hidden.py in {name}"
+        code = (tdir / "hidden" / "test_hidden.py").read_text(encoding="utf-8")
+        assert "def test_" in code, f"No test function in {name}"
+
+
+def test_document_qa_tasks_categories():
+    doc_qa_tasks = [
+        "46-doc-qa-quantum-qubits",
+        "47-doc-qa-consensus-quorum",
+        "48-doc-qa-memory-hierarchy",
+        "49-doc-qa-network-latency",
+        "50-doc-qa-encryption-aes",
+        "51-doc-qa-database-sharding",
+        "52-doc-qa-compiler-optimizations",
+        "53-doc-qa-garbage-collection",
+        "54-doc-qa-distributed-tracing",
+        "55-doc-qa-zero-knowledge",
+        "56-doc-qa-raft-election",
+        "57-doc-qa-vector-indexing",
+        "58-doc-qa-cap-theorem",
+        "59-doc-qa-merkle-tree",
+        "60-doc-qa-transformer-attention",
+    ]
+    for name in doc_qa_tasks:
+        tdir = TASKS_DIR / name
+        assert tdir.is_dir(), f"Missing doc QA task: {name}"
+        assert (tdir / "prompt.txt").is_file(), f"Missing prompt.txt in {name}"
+        assert (tdir / "workspace").is_dir(), f"Missing workspace in {name}"
+        assert (tdir / "workspace" / "papers").is_dir(), f"Missing workspace/papers in {name}"
         assert (tdir / "hidden" / "test_hidden.py").is_file(), f"Missing test_hidden.py in {name}"
         code = (tdir / "hidden" / "test_hidden.py").read_text(encoding="utf-8")
         assert "def test_" in code, f"No test function in {name}"

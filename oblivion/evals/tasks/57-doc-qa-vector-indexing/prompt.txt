@@ -1,0 +1,1 @@
+Read the papers folder to answer: What neighbor count M and search depth efConstruction are specified for HNSW vector indexing? Write a JSON file named answer.json with keys 'answer' and 'citation'. Include the file name in the citation.
