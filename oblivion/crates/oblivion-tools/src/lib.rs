@@ -7,6 +7,7 @@
 pub mod computer;
 mod fs_tools;
 mod fuzzy;
+pub mod sandbox;
 mod search;
 mod shell;
 mod snapshot;
@@ -25,6 +26,9 @@ pub use computer::{
     is_emergency_stopped, reset_emergency_stop, trigger_emergency_stop, ActiveWindowInfo,
     ComputerTool, ComputerUseSettings, EMERGENCY_STOP,
 };
+pub use sandbox::{execute_sandboxed, execute_wsl, SandboxedOutput};
+#[cfg(windows)]
+pub use sandbox::{JobSandbox, RestrictedToken};
 pub use shell::Shell;
 pub use snapshot::{Journal, UndoReport};
 pub use todo::{TodoItem, TodoList, TodoStatus};

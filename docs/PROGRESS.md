@@ -99,7 +99,7 @@ Current milestone: **Month 6 — automations and connectors → v1.5** · Branch
 - [x] 15 document Q&A evals; milestone check — 2026-11-22, 3009b07, cargo test: 269 passed (4/4 milestone_documents_check); pytest: 94 passed; clippy: 0 warnings; cargo fmt: clean; 15 document Q&A eval tasks (46-60) covering quantum qubits, consensus quorum, memory hierarchy, network latency, AES encryption, database sharding, compiler optimizations, GC, distributed tracing, zero-knowledge proofs, Raft election, vector indexing, CAP theorem, Merkle tree, transformer attention; milestone check verified 15/15 Q&A citation extraction, incremental indexing change efficiency, deep-research subagent local document prioritization, and security open file boundary
 
 ## Month 8 — sandbox and defence
-- [ ] Restricted process for shell commands on Windows (job object + restricted token; WSL fallback); whole tree killed on timeout (S5)
+- [x] Restricted process for shell commands on Windows (job object + restricted token; WSL fallback); whole tree killed on timeout (S5) — 2026-11-22, cargo test: 274 passed (38 oblivion-tools + 5 test_sandbox); pytest: 94 passed; clippy: 0 warnings; cargo fmt: clean; Win32 Job Object sandbox with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, UI restrictions, restricted token stripping admin privileges, WSL fallback runner, and atomic whole-tree process kill on timeout
 - [ ] Untrusted-content tracking: risky actions always ask after outside content enters (S7)
 - [ ] Secrets scanner on outgoing model requests
 - [ ] Network allow list for tools
