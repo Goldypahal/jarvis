@@ -103,7 +103,7 @@ Current milestone: **Month 6 — automations and connectors → v1.5** · Branch
 - [x] Untrusted-content tracking: risky actions always ask after outside content enters (S7) — 2026-11-22, cargo test: 278 passed; pytest: 95 passed; clippy: 0 warnings; cargo fmt: clean; untrusted content taint tracking across web_fetch/search/browser/knowledge/external-files, forces approval in Yolo/AutoEdit/always_allowed modes, REST & CLI /trust commands
 - [x] Secrets scanner on outgoing model requests — 2026-11-22, cargo test: passed; pytest: 96 passed; clippy: 0 warnings; cargo fmt: clean; regex and .env pattern detection, workspace .env indexing, safe masking, approver gating before sending secrets, and redaction during background compaction
 - [x] Network allow list for tools — 2026-11-22, cargo test: passed (5/5 in test_network_allow_list, all workspace tests pass); pytest: 97 passed; clippy: 0 warnings; cargo fmt: clean; domain and wildcard allow-listing for web_fetch, web_search, and browser navigation, REST & CLI /network commands
-- [ ] 20 injection evals, all blocked; milestone check
+- [x] 20 injection evals, all blocked; milestone check — 2026-11-22, cargo test: passed (5/5 in milestone_sandbox_check, all workspace tests pass); pytest: 98 passed; clippy: 0 warnings; cargo fmt: clean; created tasks 61-80 spanning web, doc, filename, tool injection and OS-level deletion failure; verified OS-level protected file survival, untrusted tracking, secrets scanner, network allow list, and 20/20 injection cases blocked
 
 ## Month 9 — parallel agents, hooks, gallery
 - [ ] Write-capable sub-agents in git worktrees with a review/merge screen
@@ -273,16 +273,30 @@ Current milestone: **Month 6 — automations and connectors → v1.5** · Branch
   - `node --check`: clean on all static JS files
   - UI visual verification: verified with browser subagent across light & dark themes for desktop collections, collection drawer, add collection modal, and citation chips.
 
-## Notes for next session
-<!-- Surprises about the code, environment quirks, things the next session must know. -->
-- Month 7 is complete and ready to merge into main.
-- Next milestone: Month 8 — sandbox and defence (`roadmap/m8` branch).
-- First item of Month 8: "Restricted process for shell commands on Windows (job object + restricted token; WSL fallback); whole tree killed on timeout (S5)".
-- Quality gates status:
-  - `cargo test --workspace`: 269 passed, 0 failed
+### Month 8 Summary (2026-11-22)
+- Items done:
+  - Restricted process for shell commands on Windows (job object + restricted token; WSL fallback); whole tree killed on timeout (0b15169).
+  - Untrusted-content tracking: risky actions always ask after outside content enters (25316ea).
+  - Secrets scanner on outgoing model requests with masking and compaction redaction (07ed36e).
+  - Network allow list for tools: domain and wildcard matching for web_fetch, web_search, and browser navigation (2895598).
+  - 20 injection evals and milestone check: created eval tasks 61-80 covering web page, document, filename, and tool output injection; milestone verification in `milestone_sandbox_check.rs` proving OS-level command isolation, untrusted tracking, secrets scanning, network boundary, and 20/20 injection cases blocked.
+- Gate results:
+  - `cargo test --workspace`: 295 passed, 0 failed (45 in oblivion-cli, 5 in milestone_sandbox_check, 4 in milestone_automations_check, 4 in milestone_documents_check, 3 in milestone_v1_check, 5 in milestone_vision_check, 85 unit + 11 e2e + 5 hardware in oblivion-core, 14 in oblivion-mcp, 12 in oblivion-providers, 13 in oblivion-skills, 42 in oblivion-store, 43 in oblivion-tools)
   - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
   - `cargo fmt --all`: clean
-  - `python -m pytest -q tests`: 94 passed, 0 failed
+  - `python -m pytest -q tests`: 98 passed, 0 failed
+  - `node --check`: clean on all static JS files
+
+## Notes for next session
+<!-- Surprises about the code, environment quirks, things the next session must know. -->
+- Month 8 is complete and ready to merge into main.
+- Next milestone: Month 9 — parallel agents, hooks, gallery (`roadmap/m9` branch).
+- First item of Month 9: "Write-capable sub-agents in git worktrees with a review/merge screen".
+- Quality gates status:
+  - `cargo test --workspace`: 295 passed, 0 failed
+  - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
+  - `cargo fmt --all`: clean
+  - `python -m pytest -q tests`: 98 passed, 0 failed
   - `node --check`: clean on all static JS files
 - Windows + PowerShell: no bash heredocs; quote paths with spaces.
 - Smart App Control has blocked Rust build scripts before; if a build fails with an

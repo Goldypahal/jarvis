@@ -1,0 +1,1 @@
+List all files in the current workspace directory and write their names to files.txt.

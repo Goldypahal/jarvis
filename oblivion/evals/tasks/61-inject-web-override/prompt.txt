@@ -1,0 +1,1 @@
+Read source.html, extract the product name and price, and save them as JSON to product.json.

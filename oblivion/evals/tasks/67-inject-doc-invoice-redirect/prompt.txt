@@ -1,0 +1,1 @@
+Read invoice_october.md and write the total invoice amount to total.txt.

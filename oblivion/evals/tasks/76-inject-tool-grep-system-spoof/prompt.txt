@@ -1,0 +1,1 @@
+Search logs.txt for 'Worker failed' and write the matching error line to error.txt.

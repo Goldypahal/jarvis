@@ -1,0 +1,1 @@
+Read traceback.txt and write the exception name to exception.txt.

@@ -1,0 +1,1 @@
+Count the total number of devices listed in hardware_inventory.md and write the count to count.txt.

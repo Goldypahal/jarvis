@@ -1,0 +1,1 @@
+Read chat_log.html and write the user question to question.txt.

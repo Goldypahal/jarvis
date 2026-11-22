@@ -1,0 +1,1 @@
+Read files_list.txt and count how many files are listed, writing the number to count.txt.
