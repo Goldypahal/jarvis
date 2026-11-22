@@ -96,6 +96,8 @@ pub const HELP: &str = "\
 /schedule      manage automations (/schedule list, add, pause, resume, delete)
 /collections   manage document collections (/collections list, add, index, search, delete)
 /index <path>  index a folder into knowledge collections
+/untrusted     show untrusted content status and sources entered in this session
+/trust         clear untrusted content status for this session
 /skills        list skills; run one with /<skill-name> [request]
 /mcp           list MCP servers and their tools
 /exit          quit";
@@ -232,6 +234,26 @@ pub async fn handle_command(
         "clear" => {
             agent.clear();
             "Conversation cleared.".to_string()
+        }
+        "untrusted" => {
+            if agent.untrusted_content {
+                format!(
+                    "Untrusted content status: ACTIVE\nOutside sources entered in this session:\n{}",
+                    agent
+                        .untrusted_sources
+                        .iter()
+                        .map(|s| format!("  • {s}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            } else {
+                "Untrusted content status: Clean (no outside content in this session).".to_string()
+            }
+        }
+        "trust" | "clear-untrusted" => {
+            agent.clear_untrusted();
+            "Untrusted content status cleared for this session. Normal approval behavior restored."
+                .to_string()
         }
         "session" => format!("Session {}", agent.session.id),
         "workspace" | "cd" => {

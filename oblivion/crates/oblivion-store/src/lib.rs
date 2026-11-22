@@ -306,6 +306,8 @@ impl Store {
             created,
             workspace: workspace.into(),
             messages: serde_json::from_str(&messages)?,
+            untrusted_content: false,
+            untrusted_sources: Vec::new(),
         })
     }
 
@@ -325,6 +327,7 @@ impl Store {
                     first_prompt: r.get(4)?,
                     updated: r.get(2).ok(),
                     message_count: r.get::<_, Option<i64>>(5)?.map(|n| n.max(0) as usize),
+                    untrusted_content: false,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -350,6 +353,7 @@ impl Store {
                     first_prompt: r.get(4)?,
                     updated: r.get(2).ok(),
                     message_count: r.get::<_, Option<i64>>(5)?.map(|n| n.max(0) as usize),
+                    untrusted_content: false,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;

@@ -79,12 +79,8 @@ async fn test_windows_job_object_tree_termination() {
 
     let child = cmd.spawn().expect("failed to spawn cmd");
     if let Some(raw_handle) = child.raw_handle() {
-        job.assign(raw_handle)
-            .expect("assign to job failed");
-        assert!(
-            job.is_in_job(raw_handle),
-            "process should be inside job"
-        );
+        job.assign(raw_handle).expect("assign to job failed");
+        assert!(job.is_in_job(raw_handle), "process should be inside job");
     }
 
     // Terminating the job terminates the child and its descendants

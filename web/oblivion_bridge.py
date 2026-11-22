@@ -846,6 +846,28 @@ def register(app, bridge=None, allowed_port=None, token=None):
         code, text, ct = b.request("POST", "/api/computer/reset", body={})
         return Response(text, status=code, mimetype=ct)
 
+    # ---------- untrusted content tracking (S7) ----------
+
+    @app.route("/api/oblivion/untrusted/status", methods=["GET"])
+    @app.route("/api/untrusted/status", methods=["GET"])
+    def oblivion_untrusted_status():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("GET", "/api/untrusted/status")
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/untrusted/clear", methods=["POST"])
+    @app.route("/api/untrusted/clear", methods=["POST"])
+    def oblivion_untrusted_clear():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("POST", "/api/untrusted/clear", body={})
+        return Response(text, status=code, mimetype=ct)
+
     # ---------- schedules / automations ----------
 
     @app.route("/api/oblivion/schedules", methods=["GET", "POST"])

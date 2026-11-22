@@ -40,6 +40,7 @@ pub struct ToolOutput {
     pub text: String,
     pub is_error: bool,
     pub images: Vec<oblivion_providers::ImageAttachment>,
+    pub untrusted: bool,
 }
 
 impl ToolOutput {
@@ -49,6 +50,7 @@ impl ToolOutput {
             text: clean,
             is_error: false,
             images,
+            untrusted: false,
         }
     }
     pub fn ok_with_images(
@@ -59,6 +61,7 @@ impl ToolOutput {
             text: text.into(),
             is_error: false,
             images,
+            untrusted: false,
         }
     }
     pub fn err(text: impl Into<String>) -> Self {
@@ -66,7 +69,12 @@ impl ToolOutput {
             text: format!("Error: {}", text.into()),
             is_error: true,
             images: vec![],
+            untrusted: false,
         }
+    }
+    pub fn with_untrusted(mut self, untrusted: bool) -> Self {
+        self.untrusted = untrusted;
+        self
     }
 }
 
@@ -142,6 +150,10 @@ pub trait ToolProvider: Send + Sync {
     /// Text that permission rules are matched against.
     fn subject(&self, _name: &str, _args: &Value) -> String {
         String::new()
+    }
+    /// Whether this tool returns untrusted/outside content (e.g. web pages, external docs).
+    fn is_untrusted(&self, _name: &str, _args: &Value) -> bool {
+        false
     }
     fn execute<'a>(&'a self, name: &'a str, args: &'a Value) -> ToolFuture<'a>;
 }
@@ -381,7 +393,30 @@ impl ToolBox {
             )),
         };
         match out {
-            Ok(text) => ToolOutput::ok(truncate_middle(&text, self.max_output_chars)),
+            Ok(text) => {
+                let mut output = ToolOutput::ok(truncate_middle(&text, self.max_output_chars));
+                let is_untrusted = matches!(name, "web_search" | "web_fetch")
+                    || self
+                        .provider_for(name)
+                        .is_some_and(|p| p.is_untrusted(name, args))
+                    || (name == "read_file" && {
+                        let path_str = args.get("path").and_then(Value::as_str).unwrap_or("");
+                        let p = self.resolve(path_str);
+                        !self.inside_root(&p) || {
+                            let ext = p
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("")
+                                .to_lowercase();
+                            matches!(
+                                ext.as_str(),
+                                "pdf" | "docx" | "doc" | "pptx" | "ppt" | "html" | "htm"
+                            )
+                        }
+                    });
+                output.untrusted = is_untrusted;
+                output
+            }
             Err(e) => ToolOutput::err(e),
         }
     }

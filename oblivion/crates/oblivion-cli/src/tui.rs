@@ -1098,6 +1098,8 @@ mod tests {
             instructions_file: Some("AGENTS.md".into()),
             spoken_reply: false,
             wake_word_enabled: false,
+            untrusted_content: false,
+            untrusted_sources: vec![],
         }));
         m.apply(UiEvent::User {
             text: "add a version flag".into(),

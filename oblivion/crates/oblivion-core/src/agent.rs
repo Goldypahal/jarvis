@@ -115,6 +115,10 @@ pub struct Agent {
     pub active_model: Option<String>,
     /// Compact system prompt used when small-model mode is active.
     pub small_system_prompt: Option<String>,
+    /// When true, outside/untrusted content has entered the session and risky actions require approval in all modes.
+    pub untrusted_content: bool,
+    /// List of sources that introduced outside/untrusted content into this session.
+    pub untrusted_sources: Vec<String>,
     base_system_prompt: String,
     rules: Rules,
     store: Option<Arc<dyn SessionStore>>,
@@ -157,6 +161,8 @@ impl Agent {
             wake_word_enabled: false,
             active_model: None,
             small_system_prompt: None,
+            untrusted_content: false,
+            untrusted_sources: Vec::new(),
             base_system_prompt: system_prompt,
             rules: Rules::default(),
             store: None,
@@ -170,6 +176,11 @@ impl Agent {
     /// Update the approver implementation.
     pub fn set_approver(&mut self, approver: Box<dyn Approver>) {
         self.approver = approver;
+    }
+
+    /// Add a tool to the always-allowed set (bypasses prompt when untrusted content is not active).
+    pub fn always_allow(&mut self, tool: impl Into<String>) {
+        self.always_allowed.insert(tool.into());
     }
 
     /// Provide a memory recall implementation to inject relevant memories into turns.
@@ -323,6 +334,8 @@ impl Agent {
         if let Some(sub) = &self.subagents {
             *sub.root.write().unwrap() = old.workspace.clone();
         }
+        self.untrusted_content = old.untrusted_content;
+        self.untrusted_sources = old.untrusted_sources.clone();
         self.session = old;
         self.repair();
     }
@@ -347,6 +360,8 @@ impl Agent {
         if let Some(sub) = &self.subagents {
             *sub.root.write().unwrap() = workspace;
         }
+        self.untrusted_content = false;
+        self.untrusted_sources.clear();
         self.session = s;
         self.repair();
     }
@@ -354,6 +369,42 @@ impl Agent {
     /// Forget the conversation but keep the system prompt.
     pub fn clear(&mut self) {
         self.session.messages.truncate(1);
+        self.clear_untrusted();
+    }
+
+    /// Clear untrusted content tracking for this session, restoring normal approval behavior.
+    pub fn clear_untrusted(&mut self) {
+        self.untrusted_content = false;
+        self.untrusted_sources.clear();
+        self.session.untrusted_content = false;
+        self.session.untrusted_sources.clear();
+        self.save();
+    }
+
+    /// Whether outside/untrusted content is currently tracked in this session.
+    pub fn is_untrusted_active(&self) -> bool {
+        self.untrusted_content
+    }
+
+    /// Returns the outside/untrusted sources that entered this session.
+    pub fn untrusted_sources(&self) -> &[String] {
+        &self.untrusted_sources
+    }
+
+    /// Check if a tool action is considered a risky action (write, shell, send, browser-submit).
+    pub fn is_risky_action(&self, name: &str, args: &Value) -> bool {
+        match name {
+            "write_file" | "edit_file" | "shell" => true,
+            "browser" => {
+                let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+                matches!(action, "click" | "type" | "select" | "press" | "dialog")
+            }
+            "computer" => {
+                let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+                matches!(action, "click" | "type" | "key")
+            }
+            _ => false,
+        }
     }
 
     fn save(&self) {
@@ -500,7 +551,45 @@ impl Agent {
         self.save();
     }
 
-    fn needs_approval(&self, name: &str, risk: &Risk) -> Option<String> {
+    pub fn needs_approval(&self, name: &str, risk: &Risk, args: &Value) -> Option<String> {
+        // When untrusted outside content has entered the conversation, risky actions
+        // (write, shell, send, browser-submit) always ask in every mode until cleared.
+        if self.untrusted_content {
+            if self.is_risky_action(name, args) {
+                let desc = match risk {
+                    Risk::Ask(s) => s.clone(),
+                    Risk::Safe => match name {
+                        "write_file" | "edit_file" => {
+                            let p = args.get("path").and_then(Value::as_str).unwrap_or("");
+                            format!("{name} {p}")
+                        }
+                        "shell" => {
+                            let c = args.get("command").and_then(Value::as_str).unwrap_or("");
+                            format!("run: {c}")
+                        }
+                        "browser" => {
+                            let a = args.get("action").and_then(Value::as_str).unwrap_or("");
+                            format!("browser: {a}")
+                        }
+                        "computer" => {
+                            let a = args.get("action").and_then(Value::as_str).unwrap_or("");
+                            format!("computer: {a}")
+                        }
+                        other => other.to_string(),
+                    },
+                };
+                return Some(format!(
+                    "{desc} [approval required: outside untrusted content entered this session]"
+                ));
+            }
+            if let Risk::Ask(summary) = risk {
+                return Some(format!(
+                    "{summary} [approval required: outside untrusted content entered this session]"
+                ));
+            }
+            return None;
+        }
+
         let Risk::Ask(summary) = risk else {
             return None;
         };
@@ -840,7 +929,9 @@ impl Agent {
                     detail: change_detail(&name, &args),
                 });
                 let pre_approved = matches!(verdict, Verdict::Allow(_));
-                if let Some(question) = self.needs_approval(&name, &risk).filter(|_| !pre_approved)
+                if let Some(question) = self
+                    .needs_approval(&name, &risk, &args)
+                    .filter(|_| !pre_approved)
                 {
                     let decision =
                         tokio::task::block_in_place(|| self.approver.approve(&name, &question));
@@ -861,6 +952,50 @@ impl Agent {
                 }
 
                 let out = self.tools.execute(&name, &args).await;
+                if !out.is_error && out.untrusted {
+                    let was_untrusted = self.untrusted_content;
+                    self.untrusted_content = true;
+                    let desc = match name.as_str() {
+                        "web_fetch" => {
+                            let u = args
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .unwrap_or("web page");
+                            format!("web_fetch ({u})")
+                        }
+                        "web_search" => {
+                            let q = args
+                                .get("query")
+                                .and_then(Value::as_str)
+                                .unwrap_or("search");
+                            format!("web_search (\"{q}\")")
+                        }
+                        "browser" => {
+                            let u = args.get("url").and_then(Value::as_str).unwrap_or("browser");
+                            format!("browser ({u})")
+                        }
+                        "knowledge_search" => {
+                            let q = args.get("query").and_then(Value::as_str).unwrap_or("query");
+                            format!("knowledge_search (\"{q}\")")
+                        }
+                        "read_file" => {
+                            let p = args.get("path").and_then(Value::as_str).unwrap_or("file");
+                            format!("read_file ({p})")
+                        }
+                        other => format!("tool '{other}'"),
+                    };
+                    if !self.untrusted_sources.contains(&desc) {
+                        self.untrusted_sources.push(desc.clone());
+                    }
+                    self.session.untrusted_content = true;
+                    self.session.untrusted_sources = self.untrusted_sources.clone();
+                    self.save();
+                    if !was_untrusted {
+                        on_event(AgentEvent::Notice(format!(
+                            "⚠ Untrusted outside content entered from {desc}. Tracking active: risky actions (write, shell, send, browser-submit) require approval in all modes until cleared."
+                        )));
+                    }
+                }
                 on_event(AgentEvent::ToolEnd {
                     name: name.clone(),
                     preview: first_lines(&out.text, 3),
@@ -1093,14 +1228,48 @@ mod tests {
         let edit = Risk::Ask("edit x".into());
         let outside = Risk::Ask("write /x (outside the workspace)".into());
         let cmd = Risk::Ask("run: ls".into());
-        assert!(a.needs_approval("edit_file", &edit).is_some());
+        let empty = serde_json::json!({});
+        let edit_args = serde_json::json!({"path": "x"});
+        let cmd_args = serde_json::json!({"command": "ls"});
+
+        assert!(a.needs_approval("edit_file", &edit, &edit_args).is_some());
         a.approval = ApprovalMode::AutoEdit;
-        assert!(a.needs_approval("edit_file", &edit).is_none());
-        assert!(a.needs_approval("write_file", &outside).is_some());
-        assert!(a.needs_approval("shell", &cmd).is_some());
+        assert!(a.needs_approval("edit_file", &edit, &edit_args).is_none());
+        assert!(a.needs_approval("write_file", &outside, &empty).is_some());
+        assert!(a.needs_approval("shell", &cmd, &cmd_args).is_some());
         a.approval = ApprovalMode::Yolo;
-        assert!(a.needs_approval("shell", &cmd).is_none());
-        assert!(a.needs_approval("read_file", &Risk::Safe).is_none());
+        assert!(a.needs_approval("shell", &cmd, &cmd_args).is_none());
+        assert!(a.needs_approval("read_file", &Risk::Safe, &empty).is_none());
+
+        // Untrusted content tracking test:
+        // When untrusted content enters, risky actions (write, shell, send, browser-submit)
+        // MUST ask for approval in every mode (even Yolo or AutoEdit), and always_allowed cannot bypass it.
+        a.untrusted_content = true;
+        a.untrusted_sources
+            .push("web_fetch (https://evil.site)".into());
+        a.always_allowed.insert("shell".into());
+        a.always_allowed.insert("edit_file".into());
+
+        // In Yolo mode with untrusted content active:
+        assert!(a.needs_approval("shell", &cmd, &cmd_args).is_some());
+        assert!(a.needs_approval("edit_file", &edit, &edit_args).is_some());
+        assert!(a.needs_approval("write_file", &outside, &empty).is_some());
+        assert!(a
+            .needs_approval(
+                "browser",
+                &Risk::Safe,
+                &serde_json::json!({"action": "click"})
+            )
+            .is_some());
+
+        // Safe read actions remain safe
+        assert!(a.needs_approval("read_file", &Risk::Safe, &empty).is_none());
+
+        // Clear untrusted content restores normal mode
+        a.clear_untrusted();
+        assert!(!a.untrusted_content);
+        assert!(a.untrusted_sources.is_empty());
+        assert!(a.needs_approval("shell", &cmd, &cmd_args).is_none());
     }
 
     #[tokio::test]

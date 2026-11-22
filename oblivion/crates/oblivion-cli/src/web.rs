@@ -638,6 +638,11 @@ pub fn router(state: WebState) -> Router {
         .route("/api/oblivion/computer/stop", post(post_computer_stop))
         .route("/api/computer/reset", post(post_computer_reset))
         .route("/api/oblivion/computer/reset", post(post_computer_reset))
+        // Untrusted-content tracking (S7)
+        .route("/api/untrusted/status", get(get_untrusted_status))
+        .route("/api/oblivion/untrusted/status", get(get_untrusted_status))
+        .route("/api/untrusted/clear", post(post_untrusted_clear))
+        .route("/api/oblivion/untrusted/clear", post(post_untrusted_clear))
         // Schedules / Automations
         .route(
             "/api/schedules",
@@ -2346,6 +2351,47 @@ async fn post_computer_reset(
         "ok": true,
         "stopped": false,
         "message": "Emergency stop reset: desktop computer operations resumed."
+    })))
+}
+
+async fn get_untrusted_status(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let mut active = false;
+    let mut sources = Vec::new();
+    if let Ok(history) = st.bus.history.lock() {
+        for env in history.iter().rev() {
+            if let UiEvent::State(s) = &env.event {
+                active = s.untrusted_content;
+                sources = s.untrusted_sources.clone();
+                break;
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "untrusted_content": active,
+        "sources": sources,
+    })))
+}
+
+async fn post_untrusted_clear(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    st.controls.send("/trust");
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "untrusted_content": false,
+        "message": "Untrusted content status cleared for this session."
     })))
 }
 
@@ -4175,6 +4221,8 @@ mod live {
             instructions_file: Some("AGENTS.md".into()),
             spoken_reply: false,
             wake_word_enabled: false,
+            untrusted_content: false,
+            untrusted_sources: vec![],
         }));
 
         // Add a project fact memory

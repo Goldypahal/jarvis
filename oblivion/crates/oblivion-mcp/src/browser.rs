@@ -408,6 +408,10 @@ impl ToolProvider for BrowserTool {
         name == "browser"
     }
 
+    fn is_untrusted(&self, _name: &str, _args: &Value) -> bool {
+        true
+    }
+
     fn risk(&self, _name: &str, args: &Value) -> Risk {
         let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim();
         let on = match self.url() {
