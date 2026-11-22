@@ -17,6 +17,7 @@ oblivion-providers.workspace = true
 oblivion-tools.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

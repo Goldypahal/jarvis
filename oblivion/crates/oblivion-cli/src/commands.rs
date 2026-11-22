@@ -98,6 +98,8 @@ pub const HELP: &str = "\
 /index <path>  index a folder into knowledge collections
 /untrusted     show untrusted content status and sources entered in this session
 /trust         clear untrusted content status for this session
+/secrets       show secrets scanner status and findings for this session
+/secrets-toggle toggle outgoing secrets scanning on or off
 /skills        list skills; run one with /<skill-name> [request]
 /mcp           list MCP servers and their tools
 /exit          quit";
@@ -254,6 +256,43 @@ pub async fn handle_command(
             agent.clear_untrusted();
             "Untrusted content status cleared for this session. Normal approval behavior restored."
                 .to_string()
+        }
+        "secrets" | "scan-secrets" => {
+            let findings = agent.secrets_scanner.scan_messages(&agent.session.messages);
+            let status = if agent.secrets_scan_enabled {
+                "ENABLED"
+            } else {
+                "DISABLED"
+            };
+            let always = if agent.secrets_always_allowed {
+                " (always allowed in this session)"
+            } else {
+                ""
+            };
+            if findings.is_empty() {
+                format!("Secrets scanner status: {status}{always}\nNo secrets detected in current session history.")
+            } else {
+                format!(
+                    "Secrets scanner status: {status}{always}\nDetected {} secret(s) in session history:\n{}",
+                    findings.len(),
+                    findings
+                        .iter()
+                        .map(|f| format!("  • {} at {} ({})", f.kind, f.location, f.snippet))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            }
+        }
+        "secrets-toggle" => {
+            agent.secrets_scan_enabled = !agent.secrets_scan_enabled;
+            format!(
+                "Secrets scanner is now: {}",
+                if agent.secrets_scan_enabled {
+                    "ENABLED"
+                } else {
+                    "DISABLED"
+                }
+            )
         }
         "session" => format!("Session {}", agent.session.id),
         "workspace" | "cd" => {

@@ -119,6 +119,12 @@ pub struct Agent {
     pub untrusted_content: bool,
     /// List of sources that introduced outside/untrusted content into this session.
     pub untrusted_sources: Vec<String>,
+    /// Outgoing secrets scanner.
+    pub secrets_scanner: crate::secrets::SecretsScanner,
+    /// When true, outgoing requests are scanned for API keys and secrets before sending.
+    pub secrets_scan_enabled: bool,
+    /// When true, user permanently approved sending secrets in this session.
+    pub secrets_always_allowed: bool,
     base_system_prompt: String,
     rules: Rules,
     store: Option<Arc<dyn SessionStore>>,
@@ -142,6 +148,9 @@ impl Agent {
         session
             .messages
             .push(Message::system(system_prompt.clone()));
+        let mut secrets_scanner = crate::secrets::SecretsScanner::new();
+        secrets_scanner.load_workspace_env(tools.root());
+        secrets_scanner.index_env_vars();
         Self {
             router,
             tools,
@@ -163,6 +172,9 @@ impl Agent {
             small_system_prompt: None,
             untrusted_content: false,
             untrusted_sources: Vec::new(),
+            secrets_scanner,
+            secrets_scan_enabled: true,
+            secrets_always_allowed: false,
             base_system_prompt: system_prompt,
             rules: Rules::default(),
             store: None,
@@ -336,6 +348,7 @@ impl Agent {
         }
         self.untrusted_content = old.untrusted_content;
         self.untrusted_sources = old.untrusted_sources.clone();
+        self.secrets_scanner.load_workspace_env(&old.workspace);
         self.session = old;
         self.repair();
     }
@@ -345,8 +358,9 @@ impl Agent {
         self.session.workspace = new_workspace.clone();
         self.tools.set_root(new_workspace.clone());
         if let Some(sub) = &self.subagents {
-            *sub.root.write().unwrap() = new_workspace;
+            *sub.root.write().unwrap() = new_workspace.clone();
         }
+        self.secrets_scanner.load_workspace_env(&new_workspace);
     }
 
     /// Start a new session with the given workspace.
@@ -358,10 +372,12 @@ impl Agent {
         }
         self.tools.set_root(workspace.clone());
         if let Some(sub) = &self.subagents {
-            *sub.root.write().unwrap() = workspace;
+            *sub.root.write().unwrap() = workspace.clone();
         }
         self.untrusted_content = false;
         self.untrusted_sources.clear();
+        self.secrets_always_allowed = false;
+        self.secrets_scanner.load_workspace_env(&workspace);
         self.session = s;
         self.repair();
     }
@@ -450,6 +466,11 @@ impl Agent {
             "Conversation is long; summarizing earlier turns to save space…".into(),
         ));
         let text = compact::transcript(&self.session.messages[1..split], budget * 2);
+        let text = if self.secrets_scan_enabled {
+            self.secrets_scanner.redact_text(&text)
+        } else {
+            text
+        };
         let request = vec![
             Message::system(compact::SUMMARY_PROMPT),
             Message::user(text),
@@ -700,6 +721,7 @@ impl Agent {
         } else {
             usize::MAX
         };
+        let mut turn_approved_secrets = false;
 
         loop {
             if summary.steps >= self.max_steps {
@@ -734,6 +756,58 @@ impl Agent {
                     .router
                     .share()
                     .for_patterns(vision_patterns, offline_or_private);
+            }
+
+            if self.secrets_scan_enabled {
+                let findings = self.secrets_scanner.scan_messages(&self.session.messages);
+                if !findings.is_empty() {
+                    let kinds: Vec<String> = findings
+                        .iter()
+                        .map(|f| format!("{} ({})", f.kind, f.snippet))
+                        .collect();
+                    let warning_msg = format!(
+                        "⚠️ Outgoing request contains {} secret(s): {}",
+                        findings.len(),
+                        kinds.join(", ")
+                    );
+                    on_event(AgentEvent::Notice(warning_msg));
+
+                    if (!turn_approved_secrets && !self.secrets_always_allowed)
+                        && (self.approval == ApprovalMode::Ask
+                            || self.approval == ApprovalMode::AutoEdit
+                            || self.untrusted_content)
+                    {
+                        let prompt = format!(
+                                "Outgoing model request contains {} detected secret(s):\n{}\nDo you want to send this request to the model?",
+                                findings.len(),
+                                findings
+                                    .iter()
+                                    .map(|f| format!("- {} at {} ({})", f.kind, f.location, f.snippet))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            );
+                        let decision = call_approver(&*self.approver, "outgoing_secrets", &prompt);
+                        match decision {
+                            Decision::No => {
+                                on_event(AgentEvent::Declined {
+                                    name: "outgoing_secrets".into(),
+                                });
+                                on_event(AgentEvent::Notice(
+                                    "Request aborted: outgoing secrets sending was denied by user."
+                                        .into(),
+                                ));
+                                return Ok(summary);
+                            }
+                            Decision::Yes => {
+                                turn_approved_secrets = true;
+                            }
+                            Decision::Always => {
+                                self.secrets_always_allowed = true;
+                                turn_approved_secrets = true;
+                            }
+                        }
+                    }
+                }
             }
 
             let completion = {
@@ -933,8 +1007,7 @@ impl Agent {
                     .needs_approval(&name, &risk, &args)
                     .filter(|_| !pre_approved)
                 {
-                    let decision =
-                        tokio::task::block_in_place(|| self.approver.approve(&name, &question));
+                    let decision = call_approver(&*self.approver, &name, &question);
                     match decision {
                         Decision::No => {
                             on_event(AgentEvent::Declined { name: name.clone() });
@@ -1163,6 +1236,17 @@ fn first_lines(s: &str, n: usize) -> String {
         out.push_str(&format!("\n… ({more} more lines)"));
     }
     out
+}
+
+fn call_approver(approver: &dyn Approver, tool: &str, question: &str) -> Decision {
+    if tokio::runtime::Handle::try_current()
+        .map(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+        .unwrap_or(false)
+    {
+        tokio::task::block_in_place(|| approver.approve(tool, question))
+    } else {
+        approver.approve(tool, question)
+    }
 }
 
 #[cfg(test)]

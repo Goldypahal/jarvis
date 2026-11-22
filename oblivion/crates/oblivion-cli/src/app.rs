@@ -157,6 +157,10 @@ pub struct StateView {
     pub untrusted_content: bool,
     #[serde(default)]
     pub untrusted_sources: Vec<String>,
+    #[serde(default)]
+    pub secrets_scan_enabled: bool,
+    #[serde(default)]
+    pub secrets_detected_count: usize,
 }
 
 impl From<AgentEvent> for UiEvent {
@@ -257,6 +261,11 @@ pub fn state_view(agent: &Agent, skills: &SkillSet, browser: bool) -> StateView 
         wake_word_enabled: agent.wake_word_enabled,
         untrusted_content: agent.untrusted_content,
         untrusted_sources: agent.untrusted_sources.clone(),
+        secrets_scan_enabled: agent.secrets_scan_enabled,
+        secrets_detected_count: agent
+            .secrets_scanner
+            .scan_messages(&agent.session.messages)
+            .len(),
     }
 }
 

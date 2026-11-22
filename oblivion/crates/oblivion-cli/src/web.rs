@@ -643,6 +643,11 @@ pub fn router(state: WebState) -> Router {
         .route("/api/oblivion/untrusted/status", get(get_untrusted_status))
         .route("/api/untrusted/clear", post(post_untrusted_clear))
         .route("/api/oblivion/untrusted/clear", post(post_untrusted_clear))
+        // Secrets scanner on outgoing requests
+        .route("/api/secrets/status", get(get_secrets_status))
+        .route("/api/oblivion/secrets/status", get(get_secrets_status))
+        .route("/api/secrets/toggle", post(post_secrets_toggle))
+        .route("/api/oblivion/secrets/toggle", post(post_secrets_toggle))
         // Schedules / Automations
         .route(
             "/api/schedules",
@@ -2392,6 +2397,46 @@ async fn post_untrusted_clear(
         "ok": true,
         "untrusted_content": false,
         "message": "Untrusted content status cleared for this session."
+    })))
+}
+
+async fn get_secrets_status(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let mut enabled = true;
+    let mut detected_count = 0;
+    if let Ok(history) = st.bus.history.lock() {
+        for env in history.iter().rev() {
+            if let UiEvent::State(s) = &env.event {
+                enabled = s.secrets_scan_enabled;
+                detected_count = s.secrets_detected_count;
+                break;
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "secrets_scan_enabled": enabled,
+        "secrets_detected_count": detected_count,
+    })))
+}
+
+async fn post_secrets_toggle(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    st.controls.send("/secrets-toggle");
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "Secrets scanner toggled."
     })))
 }
 
@@ -4223,6 +4268,8 @@ mod live {
             wake_word_enabled: false,
             untrusted_content: false,
             untrusted_sources: vec![],
+            secrets_scan_enabled: true,
+            secrets_detected_count: 0,
         }));
 
         // Add a project fact memory

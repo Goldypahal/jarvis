@@ -1100,6 +1100,8 @@ mod tests {
             wake_word_enabled: false,
             untrusted_content: false,
             untrusted_sources: vec![],
+            secrets_scan_enabled: true,
+            secrets_detected_count: 0,
         }));
         m.apply(UiEvent::User {
             text: "add a version flag".into(),

@@ -868,6 +868,28 @@ def register(app, bridge=None, allowed_port=None, token=None):
         code, text, ct = b.request("POST", "/api/untrusted/clear", body={})
         return Response(text, status=code, mimetype=ct)
 
+    # ---------- secrets scanner on outgoing requests ----------
+
+    @app.route("/api/oblivion/secrets/status", methods=["GET"])
+    @app.route("/api/secrets/status", methods=["GET"])
+    def oblivion_secrets_status():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("GET", "/api/secrets/status")
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/secrets/toggle", methods=["POST"])
+    @app.route("/api/secrets/toggle", methods=["POST"])
+    def oblivion_secrets_toggle():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("POST", "/api/secrets/toggle", body={})
+        return Response(text, status=code, mimetype=ct)
+
     # ---------- schedules / automations ----------
 
     @app.route("/api/oblivion/schedules", methods=["GET", "POST"])

@@ -761,5 +761,44 @@ def test_oblivion_untrusted_status_and_clear(client, auth_headers, monkeypatch):
     assert len(r_status2.get_json()["sources"]) == 0
 
 
+def test_oblivion_secrets_status_and_toggle(client, auth_headers, monkeypatch):
+    """GET and POST /api/secrets/status and /toggle endpoints."""
+    class FakeSecretsBridge:
+        def __init__(self):
+            self.enabled = True
+            self.count = 2
+
+        def request(self, method, path, body=None):
+            if path in ("/api/secrets/status", "/api/oblivion/secrets/status"):
+                return 200, json.dumps({"secrets_scan_enabled": self.enabled, "secrets_detected_count": self.count}), "application/json"
+            if path in ("/api/secrets/toggle", "/api/oblivion/secrets/toggle"):
+                self.enabled = not self.enabled
+                return 200, json.dumps({"ok": True, "message": f"Secrets scanner is now: {'ENABLED' if self.enabled else 'DISABLED'}"}), "application/json"
+            return 404, json.dumps({"error": "not found"}), "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeSecretsBridge())
+
+    # Unauthorized
+    assert client.get("/api/oblivion/secrets/status").status_code == 403
+    assert client.post("/api/oblivion/secrets/toggle").status_code == 403
+
+    # Authorized GET status
+    r_status = client.get("/api/oblivion/secrets/status", headers=auth_headers)
+    assert r_status.status_code == 200
+    data = r_status.get_json()
+    assert data["secrets_scan_enabled"] is True
+    assert data["secrets_detected_count"] == 2
+
+    # Authorized POST toggle
+    r_toggle = client.post("/api/oblivion/secrets/toggle", headers=auth_headers, json={})
+    assert r_toggle.status_code == 200
+    assert r_toggle.get_json()["ok"] is True
+
+    # Check status again
+    r_status2 = client.get("/api/oblivion/secrets/status", headers=auth_headers)
+    assert r_status2.status_code == 200
+    assert r_status2.get_json()["secrets_scan_enabled"] is False
+
+
 def false_or_true(val):
     return val

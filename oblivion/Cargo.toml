@@ -29,6 +29,7 @@ clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 tempfile = "3"
 base64 = "0.22"
+regex = "1.13.1"
 
 oblivion-providers = { path = "crates/oblivion-providers" }
 oblivion-tools = { path = "crates/oblivion-tools" }
