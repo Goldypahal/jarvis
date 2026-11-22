@@ -3,6 +3,7 @@
 //! every model so free-tier daily limits survive restarts, and long-term memory.
 
 pub mod approval;
+pub mod documents;
 pub mod embedding;
 pub mod memory;
 pub mod migrations;
@@ -11,6 +12,9 @@ pub mod tools;
 
 pub use approval::{
     NewNotification, NewPendingApproval, Notification, PendingApproval, UnattendedQueueApprover,
+};
+pub use documents::{
+    DocumentChunk, DocumentCollection, DocumentSearchResult, IndexStats, IndexedDocument,
 };
 pub use embedding::{EmbedFuture, Embedder, MockEmbedder, OllamaEmbedder};
 pub use memory::{Memory, MemoryFilter, NewMemory};
@@ -22,7 +26,7 @@ pub use tools::MemoryTools;
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use oblivion_core::session::{Session, SessionInfo, SessionStore};
 use oblivion_providers::{Role, Usage, UsageLedger};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -945,6 +949,344 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         approval::db_mark_all_notifications_read(&conn)
     }
+
+    // --- Document collections and incremental indexer (Month 7) ---
+
+    pub fn create_collection(&self, name: &str, folder_path: &str) -> Result<DocumentCollection> {
+        let conn = self.conn.lock().unwrap();
+        let id = format!("col-{}", chrono::Utc::now().timestamp_millis());
+        let now = chrono::Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO document_collections (id, name, folder_path, created_at, status)
+             VALUES (?, ?, ?, ?, 'idle')",
+            params![id, name, folder_path, now],
+        )?;
+        Ok(DocumentCollection {
+            id,
+            name: name.to_string(),
+            folder_path: folder_path.to_string(),
+            created_at: now,
+            last_indexed_at: None,
+            file_count: 0,
+            chunk_count: 0,
+            status: "idle".to_string(),
+        })
+    }
+
+    pub fn get_collection(&self, id: &str) -> Result<Option<DocumentCollection>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, name, folder_path, created_at, last_indexed_at, file_count, chunk_count, status
+             FROM document_collections WHERE id = ?",
+            [id],
+            |r| {
+                Ok(DocumentCollection {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    folder_path: r.get(2)?,
+                    created_at: r.get(3)?,
+                    last_indexed_at: r.get(4)?,
+                    file_count: r.get(5)?,
+                    chunk_count: r.get(6)?,
+                    status: r.get(7)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_collections(&self) -> Result<Vec<DocumentCollection>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, folder_path, created_at, last_indexed_at, file_count, chunk_count, status
+             FROM document_collections ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(DocumentCollection {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                folder_path: r.get(2)?,
+                created_at: r.get(3)?,
+                last_indexed_at: r.get(4)?,
+                file_count: r.get(5)?,
+                chunk_count: r.get(6)?,
+                status: r.get(7)?,
+            })
+        })?;
+        let mut result = Vec::new();
+        for r in rows {
+            result.push(r?);
+        }
+        Ok(result)
+    }
+
+    pub fn delete_collection(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let count = conn.execute("DELETE FROM document_collections WHERE id = ?", [id])?;
+        Ok(count > 0)
+    }
+
+    pub fn update_collection_status(&self, id: &str, status: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE document_collections SET status = ? WHERE id = ?",
+            params![status, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn index_collection(&self, collection_id: &str) -> Result<IndexStats> {
+        let col = self
+            .get_collection(collection_id)?
+            .ok_or_else(|| anyhow!("collection not found: {}", collection_id))?;
+
+        let embedder_guard = self.embedder.read().unwrap();
+        let emb_ref = embedder_guard.as_ref().map(|arc| arc.as_ref());
+
+        let mut conn = self.conn.lock().unwrap();
+        documents::run_incremental_index(
+            &mut conn,
+            collection_id,
+            Path::new(&col.folder_path),
+            None,
+            emb_ref,
+        )
+    }
+
+    pub fn list_indexed_documents(&self, collection_id: &str) -> Result<Vec<IndexedDocument>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, collection_id, file_path, file_name, file_type, file_size, mtime, hash, indexed_at, page_count, chunk_count
+             FROM indexed_documents WHERE collection_id = ? ORDER BY file_name ASC",
+        )?;
+        let rows = stmt.query_map([collection_id], |r| {
+            Ok(IndexedDocument {
+                id: r.get(0)?,
+                collection_id: r.get(1)?,
+                file_path: r.get(2)?,
+                file_name: r.get(3)?,
+                file_type: r.get(4)?,
+                file_size: r.get(5)?,
+                mtime: r.get(6)?,
+                hash: r.get(7)?,
+                indexed_at: r.get(8)?,
+                page_count: r.get(9)?,
+                chunk_count: r.get(10)?,
+            })
+        })?;
+        let mut result = Vec::new();
+        for r in rows {
+            result.push(r?);
+        }
+        Ok(result)
+    }
+
+    pub fn get_indexed_document(&self, doc_id: &str) -> Result<Option<IndexedDocument>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, collection_id, file_path, file_name, file_type, file_size, mtime, hash, indexed_at, page_count, chunk_count
+             FROM indexed_documents WHERE id = ?",
+            [doc_id],
+            |r| {
+                Ok(IndexedDocument {
+                    id: r.get(0)?,
+                    collection_id: r.get(1)?,
+                    file_path: r.get(2)?,
+                    file_name: r.get(3)?,
+                    file_type: r.get(4)?,
+                    file_size: r.get(5)?,
+                    mtime: r.get(6)?,
+                    hash: r.get(7)?,
+                    indexed_at: r.get(8)?,
+                    page_count: r.get(9)?,
+                    chunk_count: r.get(10)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn search_documents_fts(
+        &self,
+        collection_id: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<DocumentSearchResult>> {
+        let sanitized = sanitize_fts5_query(query);
+        if sanitized.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let conn = self.conn.lock().unwrap();
+        let mut sql = "SELECT c.id, c.document_id, c.collection_id, col.name, c.file_path, c.file_name, c.page_number, c.section, c.content,
+                              snippet(document_chunks_fts, 0, '<mark>', '</mark>', '...', 24) as snip,
+                              bm25(document_chunks_fts) as score
+                       FROM document_chunks c
+                       JOIN document_chunks_fts f ON c.rowid_num = f.rowid
+                       JOIN document_collections col ON c.collection_id = col.id
+                       WHERE document_chunks_fts MATCH ?".to_string();
+
+        let mut dyn_params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        dyn_params.push(Box::new(sanitized));
+
+        if let Some(cid) = collection_id {
+            sql.push_str(" AND c.collection_id = ?");
+            dyn_params.push(Box::new(cid.to_string()));
+        }
+
+        sql.push_str(" ORDER BY score ASC LIMIT ?");
+        dyn_params.push(Box::new(limit as i64));
+
+        let param_refs: Vec<&dyn rusqlite::ToSql> = dyn_params.iter().map(|b| b.as_ref()).collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(param_refs.as_slice(), |r| {
+            Ok(DocumentSearchResult {
+                chunk_id: r.get(0)?,
+                document_id: r.get(1)?,
+                collection_id: r.get(2)?,
+                collection_name: r.get(3)?,
+                file_path: r.get(4)?,
+                file_name: r.get(5)?,
+                page_number: r.get(6)?,
+                section: r.get(7)?,
+                content: r.get(8)?,
+                snippet: r.get(9)?,
+                score: r.get(10)?,
+            })
+        })?;
+
+        let mut results = Vec::new();
+        for r in rows {
+            results.push(r?);
+        }
+        Ok(results)
+    }
+
+    pub fn search_documents_hybrid(
+        &self,
+        collection_id: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<DocumentSearchResult>> {
+        let fts_results = self.search_documents_fts(collection_id, query, limit)?;
+
+        let embedder_guard = self.embedder.read().unwrap();
+        if let Some(ref emb) = *embedder_guard {
+            let embed_res: Result<Vec<f32>> = tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(emb.embed(query))
+            });
+            if let Ok(query_vec) = embed_res {
+                let conn = self.conn.lock().unwrap();
+                let mut stmt = conn.prepare(
+                    "SELECT c.id, c.document_id, c.collection_id, col.name, c.file_path, c.file_name, c.page_number, c.section, c.content, e.embedding
+                     FROM document_chunks c
+                     JOIN document_collections col ON c.collection_id = col.id
+                     JOIN document_chunk_embeddings e ON c.id = e.chunk_id",
+                )?;
+
+                let rows = stmt.query_map([], |r| {
+                    let chunk_id: String = r.get(0)?;
+                    let doc_id: String = r.get(1)?;
+                    let col_id: String = r.get(2)?;
+                    let col_name: String = r.get(3)?;
+                    let fpath: String = r.get(4)?;
+                    let fname: String = r.get(5)?;
+                    let pnum: Option<i64> = r.get(6)?;
+                    let sec: Option<String> = r.get(7)?;
+                    let content: String = r.get(8)?;
+                    let emb_blob: Vec<u8> = r.get(9)?;
+                    Ok((
+                        chunk_id, doc_id, col_id, col_name, fpath, fname, pnum, sec, content,
+                        emb_blob,
+                    ))
+                })?;
+
+                let mut scored_chunks: Vec<(DocumentSearchResult, f32)> = Vec::new();
+                for r in rows {
+                    let (
+                        chunk_id,
+                        doc_id,
+                        col_id,
+                        col_name,
+                        fpath,
+                        fname,
+                        pnum,
+                        sec,
+                        content,
+                        emb_blob,
+                    ) = r?;
+                    if let Some(cid) = collection_id {
+                        if col_id != cid {
+                            continue;
+                        }
+                    }
+                    let chunk_vec = bytes_to_vector(&emb_blob);
+                    let sim = cosine_similarity(&query_vec, &chunk_vec);
+                    if sim > 0.3 {
+                        let snippet = if content.len() > 150 {
+                            format!("{}...", &content[..150])
+                        } else {
+                            content.clone()
+                        };
+                        scored_chunks.push((
+                            DocumentSearchResult {
+                                chunk_id,
+                                document_id: doc_id,
+                                collection_id: col_id,
+                                collection_name: col_name,
+                                file_path: fpath,
+                                file_name: fname,
+                                page_number: pnum,
+                                section: sec,
+                                content,
+                                snippet,
+                                score: sim as f64,
+                            },
+                            sim,
+                        ));
+                    }
+                }
+
+                if !scored_chunks.is_empty() {
+                    scored_chunks
+                        .sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                    let mut combined = fts_results;
+                    for (item, _) in scored_chunks {
+                        if !combined
+                            .iter()
+                            .any(|existing| existing.chunk_id == item.chunk_id)
+                        {
+                            combined.push(item);
+                        }
+                    }
+                    combined.truncate(limit);
+                    return Ok(combined);
+                }
+            }
+        }
+
+        Ok(fts_results)
+    }
+}
+
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let mut dot = 0.0f32;
+    let mut norm_a = 0.0f32;
+    let mut norm_b = 0.0f32;
+    for (x, y) in a.iter().zip(b.iter()) {
+        dot += x * y;
+        norm_a += x * x;
+        norm_b += y * y;
+    }
+    if norm_a <= 0.0 || norm_b <= 0.0 {
+        return 0.0;
+    }
+    dot / (norm_a.sqrt() * norm_b.sqrt())
 }
 
 fn vector_to_bytes(v: &[f32]) -> Vec<u8> {
@@ -1919,5 +2261,68 @@ mod tests {
             notifs[0].approval_id.as_deref(),
             Some(pending_after[0].id.as_str())
         );
+    }
+
+    #[test]
+    fn test_store_document_collections_and_search() {
+        use tempfile::tempdir;
+
+        let st = Store::in_memory().unwrap();
+        let dir = tempdir().unwrap();
+        let folder = dir.path();
+
+        // Write sample files
+        let f1 = folder.join("whitepaper.md");
+        std::fs::write(
+            &f1,
+            "# Distributed Consensus\n\nRaft and Paxos ensure consistency across replicas.\n",
+        )
+        .unwrap();
+
+        let f2 = folder.join("worker.py");
+        std::fs::write(&f2, "def replicate_log(entry):\n    print('replicated')\n").unwrap();
+
+        // 1. Create collection
+        let col = st
+            .create_collection("Distributed Systems", &folder.to_string_lossy())
+            .unwrap();
+        assert_eq!(col.name, "Distributed Systems");
+        assert_eq!(col.status, "idle");
+
+        // 2. Index collection
+        let stats = st.index_collection(&col.id).unwrap();
+        assert_eq!(stats.files_scanned, 2);
+        assert_eq!(stats.files_indexed, 2);
+        assert_eq!(stats.files_skipped, 0);
+
+        // 3. FTS Search
+        let results = st
+            .search_documents_fts(Some(&col.id), "consensus", 5)
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].file_name, "whitepaper.md");
+        assert_eq!(results[0].section.as_deref(), Some("Distributed Consensus"));
+        assert!(results[0].content.contains("Raft and Paxos"));
+
+        // 4. Verify incremental skip
+        let stats_second = st.index_collection(&col.id).unwrap();
+        assert_eq!(stats_second.files_scanned, 2);
+        assert_eq!(stats_second.files_indexed, 0);
+        assert_eq!(stats_second.files_skipped, 2);
+
+        // 5. List collections
+        let collections = st.list_collections().unwrap();
+        assert_eq!(collections.len(), 1);
+        assert_eq!(collections[0].file_count, 2);
+
+        // 6. List documents
+        let docs = st.list_indexed_documents(&col.id).unwrap();
+        assert_eq!(docs.len(), 2);
+
+        // 7. Delete collection cascades
+        let deleted = st.delete_collection(&col.id).unwrap();
+        assert!(deleted);
+        let docs_after = st.list_indexed_documents(&col.id).unwrap();
+        assert_eq!(docs_after.len(), 0);
     }
 }

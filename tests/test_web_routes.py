@@ -13,6 +13,7 @@ security guards, and bridge integration for all routes defined in web/app.py:
 """
 import os
 import sys
+import json
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -614,6 +615,71 @@ def test_oblivion_connectors_routes(client, auth_headers, monkeypatch):
     r_del = client.delete("/api/oblivion/connectors/github/key", headers=auth_headers)
     assert r_del.status_code == 200
     assert r_del.get_json()["has_key"] is False
+
+
+def test_oblivion_collections_routes(client, auth_headers, monkeypatch):
+    """Test /api/oblivion/collections CRUD, index and search proxy routes."""
+    mock_collections = [
+        {"id": "col-1", "name": "Papers", "folder_path": "/docs/papers", "status": "idle", "file_count": 5}
+    ]
+
+    class FakeCollectionsBridge:
+        def request(self, method, path, body=None):
+            if path == "/api/collections" and method == "GET":
+                return 200, json.dumps(mock_collections), "application/json"
+            if path == "/api/collections" and method == "POST":
+                return 200, json.dumps({"id": "col-new", "name": body.get("name"), "status": "idle"}), "application/json"
+            if path == "/api/collections/col-1" and method == "GET":
+                return 200, json.dumps(mock_collections[0]), "application/json"
+            if path == "/api/collections/col-1" and method == "DELETE":
+                return 200, json.dumps({"deleted": True, "id": "col-1"}), "application/json"
+            if path == "/api/collections/col-1/index" and method == "POST":
+                return 200, json.dumps({"collection_id": "col-1", "files_scanned": 5, "files_indexed": 5, "files_skipped": 0}), "application/json"
+            if path == "/api/collections/col-1/documents" and method == "GET":
+                return 200, json.dumps([{"id": "doc-1", "file_name": "intro.pdf"}]), "application/json"
+            if "/api/collections/search" in path and method == "GET":
+                return 200, json.dumps([{"file_name": "intro.pdf", "page_number": 1, "snippet": "...deep learning..."}]), "application/json"
+            return 404, '{"error":"not found"}', "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeCollectionsBridge())
+
+    # Auth check
+    assert client.get("/api/oblivion/collections").status_code == 403
+    assert client.post("/api/oblivion/collections").status_code == 403
+    assert client.get("/api/oblivion/collections/col-1").status_code == 403
+    assert client.delete("/api/oblivion/collections/col-1").status_code == 403
+    assert client.post("/api/oblivion/collections/col-1/index").status_code == 403
+    assert client.get("/api/oblivion/collections/col-1/documents").status_code == 403
+    assert client.get("/api/oblivion/collections/search?q=test").status_code == 403
+
+    # Authenticated calls
+    r_list = client.get("/api/oblivion/collections", headers=auth_headers)
+    assert r_list.status_code == 200
+    assert len(r_list.get_json()) == 1
+
+    r_create = client.post("/api/oblivion/collections", headers=auth_headers, json={"name": "New Col", "folder_path": "/tmp"})
+    assert r_create.status_code == 200
+    assert r_create.get_json()["name"] == "New Col"
+
+    r_get = client.get("/api/oblivion/collections/col-1", headers=auth_headers)
+    assert r_get.status_code == 200
+    assert r_get.get_json()["id"] == "col-1"
+
+    r_index = client.post("/api/oblivion/collections/col-1/index", headers=auth_headers)
+    assert r_index.status_code == 200
+    assert r_index.get_json()["files_indexed"] == 5
+
+    r_docs = client.get("/api/oblivion/collections/col-1/documents", headers=auth_headers)
+    assert r_docs.status_code == 200
+    assert r_docs.get_json()[0]["file_name"] == "intro.pdf"
+
+    r_search = client.get("/api/oblivion/collections/search?q=deep", headers=auth_headers)
+    assert r_search.status_code == 200
+    assert r_search.get_json()[0]["page_number"] == 1
+
+    r_del = client.delete("/api/oblivion/collections/col-1", headers=auth_headers)
+    assert r_del.status_code == 200
+    assert r_del.get_json()["deleted"] is True
 
 
 def false_or_true(val):

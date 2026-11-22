@@ -92,7 +92,7 @@ Current milestone: **Month 6 — automations and connectors → v1.5** · Branch
 - [x] Milestone check → tag `v1.5` — 2026-11-22, cargo test: 215 passed; clippy: 0 warnings; pytest: 91 passed; node check: clean; milestone_automations_check: 4 passed; verified morning brief 7-day unattended execution without unapproved risky actions, Windows Credential Manager keys, approval queue & notifications, starter automations, browser UI verified in light & dark themes → tag v1.5
 
 ## Month 7 — your documents as knowledge
-- [ ] Incremental background indexer (PDF, Word, PowerPoint, Markdown, code)
+- [x] Incremental background indexer (PDF, Word, PowerPoint, Markdown, code) — 2026-11-22, cargo test: 228 passed; pytest: 92 passed; clippy: 0 warnings; SQLite schema v7, lopdf/zip/sha2 parsers (PDF, DOCX, PPTX, MD, Code, Text) preserving page/slide/line citations, incremental hashing and mtime change detection, /collections and /index CLI commands, and REST endpoints
 - [ ] Hybrid search with file/page citations; click opens the file
 - [ ] Collections on the desktop (Research Papers / Documents icons become real)
 - [ ] Research skill uses local documents first

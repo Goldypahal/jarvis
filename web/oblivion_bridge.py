@@ -1054,6 +1054,64 @@ def register(app, bridge=None, allowed_port=None, token=None):
         code, text, ct = b.request("POST", path)
         return Response(text, status=code, mimetype=ct)
 
+    # ---------- document collections & indexer (Month 7) ----------
+    @app.route("/api/oblivion/collections", methods=["GET", "POST"])
+    @app.route("/api/collections", methods=["GET", "POST"])
+    def oblivion_collections():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = "/api/collections"
+        body = request.get_json(silent=True) if request.method == "POST" else None
+        code, text, ct = b.request(request.method, path, body=body)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/collections/<cid>", methods=["GET", "DELETE"])
+    @app.route("/api/collections/<cid>", methods=["GET", "DELETE"])
+    def oblivion_collection_item(cid):
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = f"/api/collections/{cid}"
+        code, text, ct = b.request(request.method, path)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/collections/<cid>/index", methods=["POST"])
+    @app.route("/api/collections/<cid>/index", methods=["POST"])
+    def oblivion_collection_index(cid):
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = f"/api/collections/{cid}/index"
+        code, text, ct = b.request("POST", path)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/collections/<cid>/documents", methods=["GET"])
+    @app.route("/api/collections/<cid>/documents", methods=["GET"])
+    def oblivion_collection_docs(cid):
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = f"/api/collections/{cid}/documents"
+        code, text, ct = b.request("GET", path)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/collections/search", methods=["GET"])
+    @app.route("/api/collections/search", methods=["GET"])
+    def oblivion_collections_search():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        q_args = request.query_string.decode("utf-8")
+        path = f"/api/collections/search?{q_args}" if q_args else "/api/collections/search"
+        code, text, ct = b.request("GET", path)
+        return Response(text, status=code, mimetype=ct)
+
     return bridge
 
 

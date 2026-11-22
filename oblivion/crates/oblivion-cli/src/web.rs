@@ -747,6 +747,43 @@ pub fn router(state: WebState) -> Router {
             "/api/oblivion/connectors/{name}/test",
             post(test_connector_handler),
         )
+        .route(
+            "/api/collections",
+            get(list_collections_handler).post(create_collection_handler),
+        )
+        .route(
+            "/api/oblivion/collections",
+            get(list_collections_handler).post(create_collection_handler),
+        )
+        .route(
+            "/api/collections/{id}",
+            get(get_collection_handler).delete(delete_collection_handler),
+        )
+        .route(
+            "/api/oblivion/collections/{id}",
+            get(get_collection_handler).delete(delete_collection_handler),
+        )
+        .route(
+            "/api/collections/{id}/index",
+            post(index_collection_handler),
+        )
+        .route(
+            "/api/oblivion/collections/{id}/index",
+            post(index_collection_handler),
+        )
+        .route(
+            "/api/collections/{id}/documents",
+            get(list_collection_documents_handler),
+        )
+        .route(
+            "/api/oblivion/collections/{id}/documents",
+            get(list_collection_documents_handler),
+        )
+        .route("/api/collections/search", get(search_collections_handler))
+        .route(
+            "/api/oblivion/collections/search",
+            get(search_collections_handler),
+        )
         .with_state(state)
 }
 
@@ -2968,6 +3005,194 @@ async fn test_connector_handler(
         None => Err((
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": format!("Connector '{name}' not found")})),
+        )),
+    }
+}
+
+// --- Collections and Document Knowledge Handlers (Month 7) ---
+
+#[derive(Deserialize)]
+struct CreateCollectionBody {
+    name: String,
+    folder_path: String,
+}
+
+#[derive(Deserialize)]
+struct SearchCollectionsParams {
+    q: Option<String>,
+    collection: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn list_collections_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<oblivion_store::DocumentCollection>>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    match st.store.list_collections() {
+        Ok(cols) => Ok(Json(cols)),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+async fn create_collection_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<CreateCollectionBody>,
+) -> Result<Json<oblivion_store::DocumentCollection>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    if body.name.trim().is_empty() || body.folder_path.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "name and folder_path are required"})),
+        ));
+    }
+    match st
+        .store
+        .create_collection(body.name.trim(), body.folder_path.trim())
+    {
+        Ok(col) => Ok(Json(col)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn get_collection_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Result<Json<oblivion_store::DocumentCollection>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    match st.store.get_collection(&id) {
+        Ok(Some(col)) => Ok(Json(col)),
+        Ok(None) => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "collection not found"})),
+        )),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn delete_collection_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    match st.store.delete_collection(&id) {
+        Ok(true) => Ok(Json(serde_json::json!({"deleted": true, "id": id}))),
+        Ok(false) => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "collection not found"})),
+        )),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn index_collection_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Result<Json<oblivion_store::IndexStats>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let _ = st.store.update_collection_status(&id, "indexing");
+    match st.store.index_collection(&id) {
+        Ok(stats) => Ok(Json(stats)),
+        Err(e) => {
+            let _ = st.store.update_collection_status(&id, "error");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e.to_string()})),
+            ))
+        }
+    }
+}
+
+async fn list_collection_documents_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<oblivion_store::IndexedDocument>>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    match st.store.list_indexed_documents(&id) {
+        Ok(docs) => Ok(Json(docs)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn search_collections_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(params): Query<SearchCollectionsParams>,
+) -> Result<Json<Vec<oblivion_store::DocumentSearchResult>>, (StatusCode, Json<serde_json::Value>)>
+{
+    let mut auth_map = HashMap::new();
+    if let Some(ref q) = params.q {
+        auth_map.insert("q".to_string(), q.clone());
+    }
+    if !st.authorized(&headers, &auth_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let query_str = params.q.unwrap_or_default();
+    if query_str.trim().is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    let limit = params.limit.unwrap_or(10).clamp(1, 50);
+    match st
+        .store
+        .search_documents_fts(params.collection.as_deref(), &query_str, limit)
+    {
+        Ok(hits) => Ok(Json(hits)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
         )),
     }
 }
@@ -5234,5 +5459,145 @@ mod live {
         assert_eq!(res.status(), StatusCode::OK);
         let key_deleted: serde_json::Value = res.json().await.unwrap();
         assert_eq!(key_deleted["has_key"], false);
+    }
+
+    #[tokio::test]
+    async fn web_collections_api_endpoints_crud_and_indexing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(oblivion_store::Store::open(&dir.path().join("test_col.db")).unwrap());
+        let (url, _seen) = crate::testkit::fake_server(vec![]).await;
+        let (_worker, controls, _events) = crate::testkit::worker(&url, dir.path());
+
+        let docs_dir = dir.path().join("papers");
+        std::fs::create_dir_all(&docs_dir).unwrap();
+        std::fs::write(
+            docs_dir.join("quantum_algorithms.md"),
+            "# Quantum Optimization\n\nQAOA and VQE algorithms for combinatorial problems.\n",
+        )
+        .unwrap();
+
+        let bus = Arc::new(Bus::default());
+        let token = "test-token-collections-secret-6789";
+        let state = WebState {
+            token: token.into(),
+            controls,
+            bus,
+            store: store.clone(),
+            ollama: None,
+            routing: Arc::new(std::sync::RwLock::new(
+                oblivion_core::config::RoutingSettings::default(),
+            )),
+            config_path: None,
+            voice_transcriber: None,
+            voice_synthesizer: None,
+            wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scheduler: None,
+        };
+
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", addr);
+
+        // 1. Unauthorized request
+        let unauth = client
+            .get(format!("{base}/api/collections"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Initial list is empty
+        let res = client
+            .get(format!("{base}/api/collections"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let collections: Vec<oblivion_store::DocumentCollection> = res.json().await.unwrap();
+        assert_eq!(collections.len(), 0);
+
+        // 3. Create collection
+        let res = client
+            .post(format!("{base}/api/collections"))
+            .header("x-oblivion-token", token)
+            .json(&serde_json::json!({
+                "name": "Quantum Papers",
+                "folder_path": docs_dir.to_string_lossy()
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let created_col: oblivion_store::DocumentCollection = res.json().await.unwrap();
+        assert_eq!(created_col.name, "Quantum Papers");
+        let col_id = created_col.id.clone();
+
+        // 4. Get collection by ID
+        let res = client
+            .get(format!("{base}/api/collections/{col_id}"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let fetched_col: oblivion_store::DocumentCollection = res.json().await.unwrap();
+        assert_eq!(fetched_col.id, col_id);
+
+        // 5. Index collection
+        let res = client
+            .post(format!("{base}/api/collections/{col_id}/index"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let stats: oblivion_store::IndexStats = res.json().await.unwrap();
+        assert_eq!(stats.files_scanned, 1);
+        assert_eq!(stats.files_indexed, 1);
+        assert_eq!(stats.files_skipped, 0);
+
+        // 6. List documents in collection
+        let res = client
+            .get(format!("{base}/api/collections/{col_id}/documents"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let docs: Vec<oblivion_store::IndexedDocument> = res.json().await.unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].file_name, "quantum_algorithms.md");
+
+        // 7. Search across collections
+        let res = client
+            .get(format!("{base}/api/collections/search?q=combinatorial"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let results: Vec<oblivion_store::DocumentSearchResult> = res.json().await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].file_name, "quantum_algorithms.md");
+        assert_eq!(results[0].collection_name, "Quantum Papers");
+        assert!(results[0].content.contains("QAOA and VQE"));
+
+        // 8. Delete collection
+        let res = client
+            .delete(format!("{base}/api/collections/{col_id}"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let del_res: serde_json::Value = res.json().await.unwrap();
+        assert_eq!(del_res["deleted"], true);
     }
 }
