@@ -1102,6 +1102,8 @@ mod tests {
             untrusted_sources: vec![],
             secrets_scan_enabled: true,
             secrets_detected_count: 0,
+            network_allow_list_enabled: false,
+            network_allowed_domains: vec![],
         }));
         m.apply(UiEvent::User {
             text: "add a version flag".into(),

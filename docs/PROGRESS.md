@@ -102,7 +102,7 @@ Current milestone: **Month 6 — automations and connectors → v1.5** · Branch
 - [x] Restricted process for shell commands on Windows (job object + restricted token; WSL fallback); whole tree killed on timeout (S5) — 2026-11-22, cargo test: 274 passed (38 oblivion-tools + 5 test_sandbox); pytest: 94 passed; clippy: 0 warnings; cargo fmt: clean; Win32 Job Object sandbox with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, UI restrictions, restricted token stripping admin privileges, WSL fallback runner, and atomic whole-tree process kill on timeout
 - [x] Untrusted-content tracking: risky actions always ask after outside content enters (S7) — 2026-11-22, cargo test: 278 passed; pytest: 95 passed; clippy: 0 warnings; cargo fmt: clean; untrusted content taint tracking across web_fetch/search/browser/knowledge/external-files, forces approval in Yolo/AutoEdit/always_allowed modes, REST & CLI /trust commands
 - [x] Secrets scanner on outgoing model requests — 2026-11-22, cargo test: passed; pytest: 96 passed; clippy: 0 warnings; cargo fmt: clean; regex and .env pattern detection, workspace .env indexing, safe masking, approver gating before sending secrets, and redaction during background compaction
-- [ ] Network allow list for tools
+- [x] Network allow list for tools — 2026-11-22, cargo test: passed (5/5 in test_network_allow_list, all workspace tests pass); pytest: 97 passed; clippy: 0 warnings; cargo fmt: clean; domain and wildcard allow-listing for web_fetch, web_search, and browser navigation, REST & CLI /network commands
 - [ ] 20 injection evals, all blocked; milestone check
 
 ## Month 9 — parallel agents, hooks, gallery

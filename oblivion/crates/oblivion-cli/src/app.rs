@@ -161,6 +161,10 @@ pub struct StateView {
     pub secrets_scan_enabled: bool,
     #[serde(default)]
     pub secrets_detected_count: usize,
+    #[serde(default)]
+    pub network_allow_list_enabled: bool,
+    #[serde(default)]
+    pub network_allowed_domains: Vec<String>,
 }
 
 impl From<AgentEvent> for UiEvent {
@@ -266,6 +270,8 @@ pub fn state_view(agent: &Agent, skills: &SkillSet, browser: bool) -> StateView 
             .secrets_scanner
             .scan_messages(&agent.session.messages)
             .len(),
+        network_allow_list_enabled: agent.network_allow_list().enabled,
+        network_allowed_domains: agent.network_allow_list().allowed_domains,
     }
 }
 

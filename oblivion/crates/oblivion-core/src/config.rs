@@ -431,6 +431,8 @@ pub struct Config {
     pub voice: VoiceSettings,
     #[serde(default)]
     pub computer_use: ComputerUseSection,
+    #[serde(default)]
+    pub network: NetworkSection,
 }
 
 /// `[computer_use]`: operating desktop apps (screenshot, click, type) with an app allow list.
@@ -468,6 +470,42 @@ fn default_computer_allowed_apps() -> Vec<String> {
 
 fn default_computer_stop_hotkey() -> String {
     "Escape".into()
+}
+
+/// `[network]`: domain allow list for network-accessing tools (`web_fetch`, `web_search`, `browser`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NetworkSection {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_allowed_domains")]
+    pub allowed_domains: Vec<String>,
+}
+
+impl Default for NetworkSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            allowed_domains: default_allowed_domains(),
+        }
+    }
+}
+
+pub fn default_allowed_domains() -> Vec<String> {
+    vec![
+        "github.com".into(),
+        "*.github.com".into(),
+        "githubusercontent.com".into(),
+        "*.githubusercontent.com".into(),
+        "crates.io".into(),
+        "*.crates.io".into(),
+        "docs.rs".into(),
+        "rust-lang.org".into(),
+        "*.rust-lang.org".into(),
+        "duckduckgo.com".into(),
+        "*.duckduckgo.com".into(),
+        "pypi.org".into(),
+        "*.pypi.org".into(),
+    ]
 }
 
 /// `[voice]`: push-to-talk hotkey, local speech-to-text, and voice preferences.
@@ -904,6 +942,13 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    pub fn network_allow_list(&self) -> oblivion_tools::NetworkAllowList {
+        oblivion_tools::NetworkAllowList::new(
+            self.network.enabled,
+            self.network.allowed_domains.clone(),
+        )
     }
 }
 

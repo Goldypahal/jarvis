@@ -291,6 +291,12 @@ pub(crate) async fn web_search(tb: &ToolBox, args: &Value) -> Result<String, Str
         .and_then(Value::as_u64)
         .unwrap_or(6)
         .clamp(1, 10) as usize;
+    let search_host = match tb.search_backend() {
+        SearchBackend::DuckDuckGo => "html.duckduckgo.com",
+        SearchBackend::Tavily { .. } => "api.tavily.com",
+        SearchBackend::SearxNg { base_url } => base_url.as_str(),
+    };
+    tb.network_allow_list.check_url(search_host)?;
     let http = tb.http();
     let results = match tb.search_backend() {
         SearchBackend::DuckDuckGo => {
@@ -355,6 +361,7 @@ pub(crate) async fn web_fetch(tb: &ToolBox, args: &Value) -> Result<String, Stri
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("only http:// and https:// URLs can be fetched".into());
     }
+    tb.network_allow_list.check_url(url)?;
     let validated = validate_fetch_url(url).await?;
     let max_chars = args
         .get("max_chars")

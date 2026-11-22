@@ -407,6 +407,16 @@ impl Agent {
         &self.untrusted_sources
     }
 
+    /// Returns the active network allow list.
+    pub fn network_allow_list(&self) -> oblivion_tools::NetworkAllowList {
+        self.tools.network_allow_list().clone()
+    }
+
+    /// Set the active network allow list for tools.
+    pub fn set_network_allow_list(&mut self, list: oblivion_tools::NetworkAllowList) {
+        self.tools.set_network_allow_list(list);
+    }
+
     /// Check if a tool action is considered a risky action (write, shell, send, browser-submit).
     pub fn is_risky_action(&self, name: &str, args: &Value) -> bool {
         match name {

@@ -7,6 +7,7 @@
 pub mod computer;
 mod fs_tools;
 mod fuzzy;
+pub mod network;
 pub mod sandbox;
 mod search;
 mod shell;
@@ -26,6 +27,7 @@ pub use computer::{
     is_emergency_stopped, reset_emergency_stop, trigger_emergency_stop, ActiveWindowInfo,
     ComputerTool, ComputerUseSettings, EMERGENCY_STOP,
 };
+pub use network::NetworkAllowList;
 pub use sandbox::{execute_sandboxed, execute_wsl, SandboxedOutput};
 #[cfg(windows)]
 pub use sandbox::{JobSandbox, RestrictedToken};
@@ -172,6 +174,8 @@ pub struct ToolBox {
     allowed: Option<Vec<String>>,
     /// Extra folders that may be read without asking (installed skills).
     read_roots: Vec<PathBuf>,
+    /// Network allow list for tools that connect to the Internet.
+    pub network_allow_list: NetworkAllowList,
 }
 
 impl ToolBox {
@@ -187,6 +191,7 @@ impl ToolBox {
             providers: Vec::new(),
             allowed: None,
             read_roots: Vec::new(),
+            network_allow_list: NetworkAllowList::default(),
         }
     }
 
@@ -258,6 +263,14 @@ impl ToolBox {
         self.root = new_root;
     }
 
+    pub fn network_allow_list(&self) -> &NetworkAllowList {
+        &self.network_allow_list
+    }
+
+    pub fn set_network_allow_list(&mut self, list: NetworkAllowList) {
+        self.network_allow_list = list;
+    }
+
     pub fn shell(&self) -> Shell {
         self.shell
     }
@@ -322,7 +335,11 @@ impl ToolBox {
             }
             "web_fetch" => {
                 let url = args.get("url").and_then(Value::as_str).unwrap_or("");
-                Risk::Ask(format!("fetch {url}"))
+                if self.network_allow_list.is_allowed(url) {
+                    Risk::Safe
+                } else {
+                    Risk::Ask(format!("fetch {url} (outside network allow list)"))
+                }
             }
             _ => Risk::Safe,
         }

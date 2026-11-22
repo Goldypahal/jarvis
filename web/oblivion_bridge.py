@@ -890,6 +890,38 @@ def register(app, bridge=None, allowed_port=None, token=None):
         code, text, ct = b.request("POST", "/api/secrets/toggle", body={})
         return Response(text, status=code, mimetype=ct)
 
+    # ---------- network allow list for tools ----------
+
+    @app.route("/api/oblivion/network/status", methods=["GET"])
+    @app.route("/api/network/status", methods=["GET"])
+    def oblivion_network_status():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("GET", "/api/network/status")
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/network/toggle", methods=["POST"])
+    @app.route("/api/network/toggle", methods=["POST"])
+    def oblivion_network_toggle():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("POST", "/api/network/toggle", body={})
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/network/allow", methods=["POST"])
+    @app.route("/api/network/allow", methods=["POST"])
+    def oblivion_network_allow():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("POST", "/api/network/allow", body=request.get_json(silent=True) or {})
+        return Response(text, status=code, mimetype=ct)
+
     # ---------- schedules / automations ----------
 
     @app.route("/api/oblivion/schedules", methods=["GET", "POST"])

@@ -100,6 +100,7 @@ pub const HELP: &str = "\
 /trust         clear untrusted content status for this session
 /secrets       show secrets scanner status and findings for this session
 /secrets-toggle toggle outgoing secrets scanning on or off
+/network       show or configure network allow list (/network on|off|add <d>|remove <d>)
 /skills        list skills; run one with /<skill-name> [request]
 /mcp           list MCP servers and their tools
 /exit          quit";
@@ -293,6 +294,48 @@ pub async fn handle_command(
                     "DISABLED"
                 }
             )
+        }
+        "network" | "network-allow" => {
+            let mut list = agent.network_allow_list();
+            if arg.is_empty() || arg == "status" {
+                let status = if list.enabled {
+                    "ENFORCED (Allow list only)"
+                } else {
+                    "DISABLED (All external domains allowed)"
+                };
+                format!(
+                    "Network allow list status: {status}\nAllowed domains:\n{}",
+                    list.allowed_domains
+                        .iter()
+                        .map(|d| format!("  • {d}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            } else if arg == "on" || arg == "enable" {
+                list.enabled = true;
+                agent.set_network_allow_list(list);
+                "Network allow list enforcement ENABLED.".to_string()
+            } else if arg == "off" || arg == "disable" {
+                list.enabled = false;
+                agent.set_network_allow_list(list);
+                "Network allow list enforcement DISABLED.".to_string()
+            } else if let Some(domain) = arg.strip_prefix("add ") {
+                let d = domain.trim().to_string();
+                list.add_domain(&d);
+                agent.set_network_allow_list(list);
+                format!("Added '{d}' to network allow list.")
+            } else if let Some(domain) = arg.strip_prefix("remove ") {
+                let d = domain.trim();
+                let ok = list.remove_domain(d);
+                agent.set_network_allow_list(list);
+                if ok {
+                    format!("Removed '{d}' from network allow list.")
+                } else {
+                    format!("Domain '{d}' was not in the network allow list.")
+                }
+            } else {
+                "Usage: /network [status|on|off|add <domain>|remove <domain>]".to_string()
+            }
         }
         "session" => format!("Session {}", agent.session.id),
         "workspace" | "cd" => {
