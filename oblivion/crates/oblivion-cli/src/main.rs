@@ -729,6 +729,7 @@ async fn run() -> Result<()> {
         tracer: current_tracer.clone(),
     });
     let router_shared = router.share();
+    let knowledge_tools = Arc::new(oblivion_store::KnowledgeTools::new(store.clone()));
     let mut agent = {
         // Snapshot folder is named per run so undo data never mixes between sessions.
         let snap = home
@@ -760,8 +761,7 @@ async fn run() -> Result<()> {
             root.to_string_lossy(),
         ));
         tools.add_provider(memory_tools);
-        let knowledge_tools = Arc::new(oblivion_store::KnowledgeTools::new(store.clone()));
-        tools.add_provider(knowledge_tools);
+        tools.add_provider(knowledge_tools.clone());
         Agent::new(
             router,
             tools,
@@ -792,6 +792,7 @@ async fn run() -> Result<()> {
         } else {
             Some(skills.clone() as Arc<dyn oblivion_tools::ToolProvider>)
         },
+        extra_providers: vec![knowledge_tools as Arc<dyn oblivion_tools::ToolProvider>],
         base_prompt: system_for_subagents,
         context_tokens: cfg.agent.context_tokens,
         max_steps: cfg.routing.subagent_max_steps,

@@ -165,4 +165,23 @@ mod tests {
         // Roomy enough to keep about 100 characters of each description.
         assert!(listing.contains("- browser: Do a task on a website in a real browser - log in, click through pages, fill in"), "{listing}");
     }
+
+    #[test]
+    fn deep_research_skill_uses_local_documents_first() {
+        let content = include_str!("../bundled/deep-research/SKILL.md");
+        assert!(
+            content.contains("knowledge_search"),
+            "must reference knowledge_search tool"
+        );
+        assert!(
+            content.contains("Phase 1: Local documents first"),
+            "must prioritize local documents"
+        );
+        assert!(
+            content.contains("Phase 2: Web second for remaining gaps"),
+            "must use web second"
+        );
+        assert!(content.contains("[Local:"), "must cite local sources");
+        assert!(content.contains("[Web:"), "must cite web sources");
+    }
 }

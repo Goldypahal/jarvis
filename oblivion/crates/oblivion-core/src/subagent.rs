@@ -29,6 +29,7 @@ pub const SUBAGENT_TOOLS: &[&str] = &[
     "web_search",
     "web_fetch",
     "skill",
+    "knowledge_search",
 ];
 const MAX_REPORT_CHARS: usize = 12_000;
 
@@ -56,6 +57,7 @@ pub struct SubagentFactory {
     pub shell: Shell,
     pub search: SearchBackend,
     pub skills: Option<Arc<dyn ToolProvider>>,
+    pub extra_providers: Vec<Arc<dyn ToolProvider>>,
     /// Folders readable without approval besides the workspace (skill folders).
     pub read_roots: Vec<PathBuf>,
     /// The main agent's system prompt (environment, skills list, project rules).
@@ -70,10 +72,10 @@ pub struct SubagentFactory {
 pub fn task_spec() -> ToolSpec {
     ToolSpec {
         name: "task".into(),
-        description: "Start a read-only sub-agent for one focused job (research a question on the web, \
+        description: "Start a read-only sub-agent for one focused job (research a question using local documents and web, \
             find where something is implemented, summarize files). It has its own short context and returns \
-            a report. Put several task calls in ONE response to run them in parallel. Sub-agents can read, \
-            search and fetch, but cannot edit files or run commands, so do those yourself afterwards. Give \
+            a report. Put several task calls in ONE response to run them in parallel. Sub-agents search local documents first, \
+            then web pages if needed. They cannot edit files or run commands. Give \
             each a complete, self-contained prompt: it cannot see this conversation."
             .into(),
         parameters: json!({
@@ -92,11 +94,12 @@ impl SubagentFactory {
     fn system_prompt(&self) -> String {
         format!(
             "{}\n\nYou are a sub-agent. Another agent gave you one job; it sees only your final reply.\n\
-             - You can read and search files in the workspace, search and fetch web pages, and load skills.\n\
+             - You can search local indexed documents with `knowledge_search`, read and search files in the workspace, search and fetch web pages, and load skills.\n\
+             - Always search local documents first with `knowledge_search` before searching the web.\n\
              - You cannot edit files or run commands. Do not ask the user questions; work with what you have.\n\
              - Be efficient: a few targeted searches and reads, then answer.\n\
-             - Final reply: a concise report with the facts found, file paths with line numbers, and source URLs\n\
-               for web facts. Say clearly what you could not find.",
+             - Final reply: a concise report with the facts found. Clearly distinguish local sources ([Local: file (p. X)]) from web sources ([Web: title (URL)]).\n\
+               Say clearly what you could not find.",
             self.base_prompt
         )
     }
@@ -110,6 +113,9 @@ impl SubagentFactory {
             .allow_reads_in(self.read_roots.clone());
         if let Some(s) = &self.skills {
             tools.add_provider(s.clone());
+        }
+        for p in &self.extra_providers {
+            tools.add_provider(p.clone());
         }
         let mut router = self.router.share().preferring(&self.prefer);
         if let Some(m) = model.filter(|m| !m.trim().is_empty()) {

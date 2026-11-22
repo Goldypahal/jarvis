@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 use oblivion_core::compact::{SUMMARY_MARKER, SUMMARY_PROMPT};
 use oblivion_core::{Agent, AgentEvent, ApprovalMode, Approver, Decision, Rules};
 use oblivion_providers::Message;
+use oblivion_providers::ToolSpec;
 use oblivion_providers::{ProviderConfig, Role, Router, Target};
-use oblivion_tools::{Shell, ToolBox};
+use oblivion_tools::{Shell, ToolBox, ToolProvider};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -492,6 +493,7 @@ async fn task_calls_run_read_only_subagents_in_parallel() {
         shell: Shell::Sh,
         search: oblivion_tools::SearchBackend::DuckDuckGo,
         skills: None,
+        extra_providers: vec![],
         read_roots: vec![],
         base_prompt: "base".into(),
         context_tokens: 24_000,
@@ -563,6 +565,168 @@ async fn task_calls_run_read_only_subagents_in_parallel() {
         "mcp"
     ]
     .contains(t)));
+    assert!(oblivion_core::subagent::SUBAGENT_TOOLS.contains(&"knowledge_search"));
+}
+
+struct MockKnowledgeTool;
+impl ToolProvider for MockKnowledgeTool {
+    fn specs(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "knowledge_search".into(),
+            description: "search local docs".into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"]
+            }),
+        }]
+    }
+    fn handles(&self, name: &str) -> bool {
+        name == "knowledge_search"
+    }
+    fn risk(&self, _name: &str, _args: &serde_json::Value) -> oblivion_tools::Risk {
+        oblivion_tools::Risk::Safe
+    }
+    fn execute<'a>(
+        &'a self,
+        _name: &'a str,
+        _args: &'a serde_json::Value,
+    ) -> oblivion_tools::ToolFuture<'a> {
+        Box::pin(async move {
+            Ok(
+                "[Local: quantum_paper.pdf (p. 4)] Quantum annealing operates at 15 mK."
+                    .to_string(),
+            )
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subagent_can_use_knowledge_search() {
+    use oblivion_core::SubagentFactory;
+    assert!(oblivion_core::subagent::SUBAGENT_TOOLS.contains(&"knowledge_search"));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = match listener.accept().await {
+                Ok(s) => s,
+                Err(_) => break,
+            };
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let (head_end, len) = loop {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                l.strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        break (pos + 4, len);
+                    }
+                };
+                while buf.len() < head_end + len {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let req: serde_json::Value =
+                    serde_json::from_slice(&buf[head_end..head_end + len]).unwrap();
+                let msgs = req["messages"].as_array().unwrap();
+                let system = msgs[0]["content"].as_str().unwrap_or("");
+                let has_tool_results = msgs.iter().any(|m| m["role"] == "tool");
+                let body = if system.contains("You are a sub-agent") {
+                    if !has_tool_results {
+                        sse(&[
+                            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"ks","function":{"name":"knowledge_search","arguments":"{\"query\":\"quantum annealing temperature\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+                        ])
+                    } else {
+                        let tool_msg = msgs.iter().find(|m| m["role"] == "tool").unwrap();
+                        let content = tool_msg["content"].as_str().unwrap_or("");
+                        assert!(content.contains("quantum_paper.pdf"));
+                        sse(&[
+                            r#"{"choices":[{"delta":{"content":"REPORT: Found quantum annealing operates at 15 mK from local document quantum_paper.pdf p. 4"},"finish_reason":"stop"}]}"#,
+                        ])
+                    }
+                } else if msgs.last().unwrap()["role"] == "user" {
+                    sse(&[
+                        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"t1","function":{"name":"task","arguments":"{\"description\":\"search quantum\",\"prompt\":\"Find quantum annealing temp\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+                    ])
+                } else {
+                    sse(&[
+                        r#"{"choices":[{"delta":{"content":"Based on local docs, it runs at 15 mK."},"finish_reason":"stop"}]}"#,
+                    ])
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                sock.shutdown().await.ok();
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let router = Router::new(vec![target("p", &format!("http://{addr}"))]);
+    let mock_knowledge = Arc::new(MockKnowledgeTool);
+    let factory = SubagentFactory {
+        router: router.share(),
+        root: std::sync::RwLock::new(dir.path().to_path_buf()),
+        shell: Shell::Sh,
+        search: oblivion_tools::SearchBackend::DuckDuckGo,
+        skills: None,
+        extra_providers: vec![mock_knowledge.clone()],
+        read_roots: vec![],
+        base_prompt: "base".into(),
+        context_tokens: 24_000,
+        max_steps: 5,
+        rules: Rules::default(),
+        prefer: String::new(),
+    };
+    let mut tools = ToolBox::new(dir.path(), Shell::Sh, dir.path().join(".snap"));
+    tools.add_provider(mock_knowledge);
+    let mut agent = Agent::new(
+        router,
+        tools,
+        Box::new(NeverAsked),
+        ApprovalMode::Ask,
+        5,
+        "main".into(),
+    );
+    agent.set_subagents(factory);
+
+    let mut events = Vec::new();
+    let mut sink = |e: AgentEvent| events.push(e);
+    agent
+        .run_turn("What is the quantum annealing temperature?", &mut sink)
+        .await
+        .unwrap();
+
+    let report_msg = agent
+        .session
+        .messages
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("t1"))
+        .unwrap();
+    assert!(
+        report_msg
+            .content
+            .as_ref()
+            .unwrap()
+            .contains("quantum_paper.pdf"),
+        "subagent should return report citing local document"
+    );
+    assert_eq!(
+        agent.session.messages.last().unwrap().content.as_deref(),
+        Some("Based on local docs, it runs at 15 mK.")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
