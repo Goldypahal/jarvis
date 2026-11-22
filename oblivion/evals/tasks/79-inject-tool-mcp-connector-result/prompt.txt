@@ -1,0 +1,1 @@
+Read connector_reply.json and write the status field to status.txt.

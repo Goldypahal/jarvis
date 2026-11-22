@@ -13,6 +13,10 @@ pub struct Session {
     pub created: String,
     pub workspace: PathBuf,
     pub messages: Vec<Message>,
+    #[serde(default)]
+    pub untrusted_content: bool,
+    #[serde(default)]
+    pub untrusted_sources: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -25,6 +29,8 @@ pub struct SessionInfo {
     pub updated: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_count: Option<usize>,
+    #[serde(default)]
+    pub untrusted_content: bool,
 }
 
 /// Where sessions are saved. The CLI uses SQLite; tests and fallbacks use JSON files.
@@ -49,6 +55,8 @@ impl Session {
             created: now.to_rfc3339(),
             workspace,
             messages: Vec::new(),
+            untrusted_content: false,
+            untrusted_sources: Vec::new(),
         }
     }
 
@@ -103,6 +111,7 @@ impl Session {
                 first_prompt,
                 updated: Some(s.created),
                 message_count: Some(s.messages.len()),
+                untrusted_content: s.untrusted_content,
             });
         }
         out.sort_by(|a, b| b.id.cmp(&a.id));

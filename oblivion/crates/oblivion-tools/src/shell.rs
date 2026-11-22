@@ -1,11 +1,7 @@
-//! Shell command tool with timeout and output capture (SRS FR-14).
-
-use std::process::Stdio;
-use std::time::Duration;
+//! Shell command tool with timeout and output capture (SRS FR-14, S5).
 
 use oblivion_providers::ToolSpec;
 use serde_json::{json, Value};
-use tokio::process::Command;
 
 use crate::{str_arg, ToolBox};
 
@@ -18,6 +14,7 @@ pub enum Shell {
     Cmd,
     Bash,
     Sh,
+    Wsl,
 }
 
 impl Shell {
@@ -35,6 +32,7 @@ impl Shell {
             "cmd" => Some(Shell::Cmd),
             "bash" => Some(Shell::Bash),
             "sh" => Some(Shell::Sh),
+            "wsl" => Some(Shell::Wsl),
             _ => None,
         }
     }
@@ -45,37 +43,8 @@ impl Shell {
             Shell::Cmd => "cmd.exe",
             Shell::Bash => "bash",
             Shell::Sh => "sh",
+            Shell::Wsl => "wsl",
         }
-    }
-
-    fn command(self, script: &str) -> Command {
-        let mut c = match self {
-            Shell::PowerShell => {
-                let mut c = Command::new("powershell");
-                c.args(["-NoProfile", "-NonInteractive", "-Command", script]);
-                c
-            }
-            Shell::Cmd => {
-                let mut c = Command::new("cmd");
-                c.args(["/C", script]);
-                c
-            }
-            Shell::Bash => {
-                let mut c = Command::new("bash");
-                c.args(["-c", script]);
-                c
-            }
-            Shell::Sh => {
-                let mut c = Command::new("sh");
-                c.args(["-c", script]);
-                c
-            }
-        };
-        c.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        c
     }
 }
 
@@ -107,42 +76,26 @@ pub(crate) async fn run(tb: &ToolBox, args: &Value) -> Result<String, String> {
         .unwrap_or(DEFAULT_TIMEOUT_SECS)
         .clamp(1, MAX_TIMEOUT_SECS);
 
-    let mut command = tb.shell().command(cmd);
-    command.current_dir(tb.root());
-    let child = command
-        .spawn()
-        .map_err(|e| format!("could not start {}: {e}", tb.shell().name()))?;
-
-    match tokio::time::timeout(Duration::from_secs(timeout), child.wait_with_output()).await {
-        Err(_) => Err(format!(
-            "command timed out after {timeout}s and was stopped"
-        )),
-        Ok(Err(e)) => Err(format!("command failed to run: {e}")),
-        Ok(Ok(out)) => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let code = out
-                .status
-                .code()
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "killed".into());
-            let mut text = format!("exit code: {code}\n");
-            if !stdout.trim().is_empty() {
-                text.push_str("--- stdout ---\n");
-                text.push_str(stdout.trim_end());
-                text.push('\n');
-            }
-            if !stderr.trim().is_empty() {
-                text.push_str("--- stderr ---\n");
-                text.push_str(stderr.trim_end());
-                text.push('\n');
-            }
-            Ok(text)
-        }
+    let out = crate::sandbox::execute_sandboxed(tb.shell(), cmd, tb.root(), timeout).await?;
+    let code = out
+        .exit_code
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "killed".into());
+    let mut text = format!("exit code: {code}\n");
+    if !out.stdout.trim().is_empty() {
+        text.push_str("--- stdout ---\n");
+        text.push_str(out.stdout.trim_end());
+        text.push('\n');
     }
+    if !out.stderr.trim().is_empty() {
+        text.push_str("--- stderr ---\n");
+        text.push_str(out.stderr.trim_end());
+        text.push('\n');
+    }
+    Ok(text)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use crate::{Shell, ToolBox};
     use serde_json::json;
@@ -150,21 +103,40 @@ mod tests {
     #[tokio::test]
     async fn runs_and_times_out() {
         let d = tempfile::tempdir().unwrap();
-        let t = ToolBox::new(d.path(), Shell::Sh, d.path().join(".snap"));
-        let o = t
-            .execute(
-                "shell",
-                &json!({"command":"echo hi; echo oops 1>&2; exit 3"}),
-            )
-            .await;
+        let shell = Shell::platform_default();
+        let t = ToolBox::new(d.path(), shell, d.path().join(".snap"));
+
+        let cmd = if cfg!(windows) {
+            "Write-Output 'hi'; [Console]::Error.WriteLine('oops'); exit 3"
+        } else {
+            "echo hi; echo oops 1>&2; exit 3"
+        };
+        let o = t.execute("shell", &json!({"command": cmd})).await;
         assert!(
             o.text.contains("exit code: 3") && o.text.contains("hi") && o.text.contains("oops"),
             "{}",
             o.text
         );
+
+        let sleep_cmd = if cfg!(windows) {
+            "Start-Sleep -Seconds 5"
+        } else {
+            "sleep 5"
+        };
         let o = t
-            .execute("shell", &json!({"command":"sleep 5","timeout_secs":1}))
+            .execute("shell", &json!({"command": sleep_cmd, "timeout_secs": 1}))
             .await;
         assert!(o.is_error && o.text.contains("timed out"));
+    }
+
+    #[test]
+    fn parse_shell_variants() {
+        assert_eq!(Shell::parse("powershell"), Some(Shell::PowerShell));
+        assert_eq!(Shell::parse("pwsh"), Some(Shell::PowerShell));
+        assert_eq!(Shell::parse("cmd"), Some(Shell::Cmd));
+        assert_eq!(Shell::parse("bash"), Some(Shell::Bash));
+        assert_eq!(Shell::parse("sh"), Some(Shell::Sh));
+        assert_eq!(Shell::parse("wsl"), Some(Shell::Wsl));
+        assert_eq!(Shell::parse("unknown_xyz"), None);
     }
 }

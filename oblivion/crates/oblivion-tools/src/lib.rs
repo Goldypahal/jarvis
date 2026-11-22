@@ -7,6 +7,8 @@
 pub mod computer;
 mod fs_tools;
 mod fuzzy;
+pub mod network;
+pub mod sandbox;
 mod search;
 mod shell;
 mod snapshot;
@@ -25,6 +27,10 @@ pub use computer::{
     is_emergency_stopped, reset_emergency_stop, trigger_emergency_stop, ActiveWindowInfo,
     ComputerTool, ComputerUseSettings, EMERGENCY_STOP,
 };
+pub use network::NetworkAllowList;
+pub use sandbox::{execute_sandboxed, execute_wsl, SandboxedOutput};
+#[cfg(windows)]
+pub use sandbox::{JobSandbox, RestrictedToken};
 pub use shell::Shell;
 pub use snapshot::{Journal, UndoReport};
 pub use todo::{TodoItem, TodoList, TodoStatus};
@@ -36,6 +42,7 @@ pub struct ToolOutput {
     pub text: String,
     pub is_error: bool,
     pub images: Vec<oblivion_providers::ImageAttachment>,
+    pub untrusted: bool,
 }
 
 impl ToolOutput {
@@ -45,6 +52,7 @@ impl ToolOutput {
             text: clean,
             is_error: false,
             images,
+            untrusted: false,
         }
     }
     pub fn ok_with_images(
@@ -55,6 +63,7 @@ impl ToolOutput {
             text: text.into(),
             is_error: false,
             images,
+            untrusted: false,
         }
     }
     pub fn err(text: impl Into<String>) -> Self {
@@ -62,7 +71,12 @@ impl ToolOutput {
             text: format!("Error: {}", text.into()),
             is_error: true,
             images: vec![],
+            untrusted: false,
         }
+    }
+    pub fn with_untrusted(mut self, untrusted: bool) -> Self {
+        self.untrusted = untrusted;
+        self
     }
 }
 
@@ -139,6 +153,10 @@ pub trait ToolProvider: Send + Sync {
     fn subject(&self, _name: &str, _args: &Value) -> String {
         String::new()
     }
+    /// Whether this tool returns untrusted/outside content (e.g. web pages, external docs).
+    fn is_untrusted(&self, _name: &str, _args: &Value) -> bool {
+        false
+    }
     fn execute<'a>(&'a self, name: &'a str, args: &'a Value) -> ToolFuture<'a>;
 }
 
@@ -156,6 +174,8 @@ pub struct ToolBox {
     allowed: Option<Vec<String>>,
     /// Extra folders that may be read without asking (installed skills).
     read_roots: Vec<PathBuf>,
+    /// Network allow list for tools that connect to the Internet.
+    pub network_allow_list: NetworkAllowList,
 }
 
 impl ToolBox {
@@ -171,6 +191,7 @@ impl ToolBox {
             providers: Vec::new(),
             allowed: None,
             read_roots: Vec::new(),
+            network_allow_list: NetworkAllowList::default(),
         }
     }
 
@@ -242,6 +263,14 @@ impl ToolBox {
         self.root = new_root;
     }
 
+    pub fn network_allow_list(&self) -> &NetworkAllowList {
+        &self.network_allow_list
+    }
+
+    pub fn set_network_allow_list(&mut self, list: NetworkAllowList) {
+        self.network_allow_list = list;
+    }
+
     pub fn shell(&self) -> Shell {
         self.shell
     }
@@ -306,7 +335,11 @@ impl ToolBox {
             }
             "web_fetch" => {
                 let url = args.get("url").and_then(Value::as_str).unwrap_or("");
-                Risk::Ask(format!("fetch {url}"))
+                if self.network_allow_list.is_allowed(url) {
+                    Risk::Safe
+                } else {
+                    Risk::Ask(format!("fetch {url} (outside network allow list)"))
+                }
             }
             _ => Risk::Safe,
         }
@@ -377,7 +410,30 @@ impl ToolBox {
             )),
         };
         match out {
-            Ok(text) => ToolOutput::ok(truncate_middle(&text, self.max_output_chars)),
+            Ok(text) => {
+                let mut output = ToolOutput::ok(truncate_middle(&text, self.max_output_chars));
+                let is_untrusted = matches!(name, "web_search" | "web_fetch")
+                    || self
+                        .provider_for(name)
+                        .is_some_and(|p| p.is_untrusted(name, args))
+                    || (name == "read_file" && {
+                        let path_str = args.get("path").and_then(Value::as_str).unwrap_or("");
+                        let p = self.resolve(path_str);
+                        !self.inside_root(&p) || {
+                            let ext = p
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("")
+                                .to_lowercase();
+                            matches!(
+                                ext.as_str(),
+                                "pdf" | "docx" | "doc" | "pptx" | "ppt" | "html" | "htm"
+                            )
+                        }
+                    });
+                output.untrusted = is_untrusted;
+                output
+            }
             Err(e) => ToolOutput::err(e),
         }
     }

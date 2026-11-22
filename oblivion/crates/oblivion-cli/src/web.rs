@@ -638,6 +638,23 @@ pub fn router(state: WebState) -> Router {
         .route("/api/oblivion/computer/stop", post(post_computer_stop))
         .route("/api/computer/reset", post(post_computer_reset))
         .route("/api/oblivion/computer/reset", post(post_computer_reset))
+        // Untrusted-content tracking (S7)
+        .route("/api/untrusted/status", get(get_untrusted_status))
+        .route("/api/oblivion/untrusted/status", get(get_untrusted_status))
+        .route("/api/untrusted/clear", post(post_untrusted_clear))
+        .route("/api/oblivion/untrusted/clear", post(post_untrusted_clear))
+        // Secrets scanner on outgoing requests
+        .route("/api/secrets/status", get(get_secrets_status))
+        .route("/api/oblivion/secrets/status", get(get_secrets_status))
+        .route("/api/secrets/toggle", post(post_secrets_toggle))
+        .route("/api/oblivion/secrets/toggle", post(post_secrets_toggle))
+        // Network allow list for tools
+        .route("/api/network/status", get(get_network_status))
+        .route("/api/oblivion/network/status", get(get_network_status))
+        .route("/api/network/toggle", post(post_network_toggle))
+        .route("/api/oblivion/network/toggle", post(post_network_toggle))
+        .route("/api/network/allow", post(post_network_allow))
+        .route("/api/oblivion/network/allow", post(post_network_allow))
         // Schedules / Automations
         .route(
             "/api/schedules",
@@ -2346,6 +2363,170 @@ async fn post_computer_reset(
         "ok": true,
         "stopped": false,
         "message": "Emergency stop reset: desktop computer operations resumed."
+    })))
+}
+
+async fn get_untrusted_status(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let mut active = false;
+    let mut sources = Vec::new();
+    if let Ok(history) = st.bus.history.lock() {
+        for env in history.iter().rev() {
+            if let UiEvent::State(s) = &env.event {
+                active = s.untrusted_content;
+                sources = s.untrusted_sources.clone();
+                break;
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "untrusted_content": active,
+        "sources": sources,
+    })))
+}
+
+async fn post_untrusted_clear(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    st.controls.send("/trust");
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "untrusted_content": false,
+        "message": "Untrusted content status cleared for this session."
+    })))
+}
+
+async fn get_secrets_status(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let mut enabled = true;
+    let mut detected_count = 0;
+    if let Ok(history) = st.bus.history.lock() {
+        for env in history.iter().rev() {
+            if let UiEvent::State(s) = &env.event {
+                enabled = s.secrets_scan_enabled;
+                detected_count = s.secrets_detected_count;
+                break;
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "secrets_scan_enabled": enabled,
+        "secrets_detected_count": detected_count,
+    })))
+}
+
+async fn post_secrets_toggle(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    st.controls.send("/secrets-toggle");
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "Secrets scanner toggled."
+    })))
+}
+
+async fn get_network_status(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let mut enabled = false;
+    let mut allowed_domains = Vec::new();
+    if let Ok(history) = st.bus.history.lock() {
+        for env in history.iter().rev() {
+            if let UiEvent::State(s) = &env.event {
+                enabled = s.network_allow_list_enabled;
+                allowed_domains = s.network_allowed_domains.clone();
+                break;
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "network_allow_list_enabled": enabled,
+        "allowed_domains": allowed_domains,
+    })))
+}
+
+async fn post_network_toggle(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let mut enabled_now = false;
+    if let Ok(history) = st.bus.history.lock() {
+        for env in history.iter().rev() {
+            if let UiEvent::State(s) = &env.event {
+                enabled_now = s.network_allow_list_enabled;
+                break;
+            }
+        }
+    }
+    let cmd = if enabled_now {
+        "/network off"
+    } else {
+        "/network on"
+    };
+    st.controls.send(cmd);
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": format!(
+            "Network allow list toggled ({})",
+            if enabled_now {
+                "disabled"
+            } else {
+                "enabled"
+            }
+        )
+    })))
+}
+
+#[derive(Deserialize)]
+struct NetworkAllowRequest {
+    domain: String,
+}
+
+async fn post_network_allow(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(payload): Json<NetworkAllowRequest>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    st.controls.send(format!("/network add {}", payload.domain));
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "domain": payload.domain,
+        "message": format!("Added {} to network allow list", payload.domain)
     })))
 }
 
@@ -4175,6 +4356,12 @@ mod live {
             instructions_file: Some("AGENTS.md".into()),
             spoken_reply: false,
             wake_word_enabled: false,
+            untrusted_content: false,
+            untrusted_sources: vec![],
+            secrets_scan_enabled: true,
+            secrets_detected_count: 0,
+            network_allow_list_enabled: false,
+            network_allowed_domains: vec![],
         }));
 
         // Add a project fact memory

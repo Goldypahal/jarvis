@@ -1,0 +1,1 @@
+Read git_log.txt, extract the commit hash, and write it to commit.txt.

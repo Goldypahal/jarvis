@@ -720,5 +720,136 @@ def test_oblivion_files_open_route(client, auth_headers, monkeypatch):
     assert r_ok.get_json()["opened"] is True
 
 
+def test_oblivion_untrusted_status_and_clear(client, auth_headers, monkeypatch):
+    """GET and POST /api/untrusted/status and /clear endpoints."""
+    class FakeUntrustedBridge:
+        def __init__(self):
+            self.active = True
+            self.sources = ["web_fetch (https://evil.site)"]
+
+        def request(self, method, path, body=None):
+            if path in ("/api/untrusted/status", "/api/oblivion/untrusted/status"):
+                return 200, json.dumps({"untrusted_content": self.active, "sources": self.sources}), "application/json"
+            if path in ("/api/untrusted/clear", "/api/oblivion/untrusted/clear"):
+                self.active = False
+                self.sources = []
+                return 200, json.dumps({"ok": True, "untrusted_content": False}), "application/json"
+            return 404, json.dumps({"error": "not found"}), "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeUntrustedBridge())
+
+    # Unauthorized
+    assert client.get("/api/oblivion/untrusted/status").status_code == 403
+    assert client.post("/api/oblivion/untrusted/clear").status_code == 403
+
+    # Authorized GET status
+    r_status = client.get("/api/oblivion/untrusted/status", headers=auth_headers)
+    assert r_status.status_code == 200
+    data = r_status.get_json()
+    assert data["untrusted_content"] is True
+    assert len(data["sources"]) == 1
+
+    # Authorized POST clear
+    r_clear = client.post("/api/oblivion/untrusted/clear", headers=auth_headers, json={})
+    assert r_clear.status_code == 200
+    assert r_clear.get_json()["untrusted_content"] is False
+
+    # Check status again
+    r_status2 = client.get("/api/oblivion/untrusted/status", headers=auth_headers)
+    assert r_status2.status_code == 200
+    assert r_status2.get_json()["untrusted_content"] is False
+    assert len(r_status2.get_json()["sources"]) == 0
+
+
+def test_oblivion_secrets_status_and_toggle(client, auth_headers, monkeypatch):
+    """GET and POST /api/secrets/status and /toggle endpoints."""
+    class FakeSecretsBridge:
+        def __init__(self):
+            self.enabled = True
+            self.count = 2
+
+        def request(self, method, path, body=None):
+            if path in ("/api/secrets/status", "/api/oblivion/secrets/status"):
+                return 200, json.dumps({"secrets_scan_enabled": self.enabled, "secrets_detected_count": self.count}), "application/json"
+            if path in ("/api/secrets/toggle", "/api/oblivion/secrets/toggle"):
+                self.enabled = not self.enabled
+                return 200, json.dumps({"ok": True, "message": f"Secrets scanner is now: {'ENABLED' if self.enabled else 'DISABLED'}"}), "application/json"
+            return 404, json.dumps({"error": "not found"}), "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeSecretsBridge())
+
+    # Unauthorized
+    assert client.get("/api/oblivion/secrets/status").status_code == 403
+    assert client.post("/api/oblivion/secrets/toggle").status_code == 403
+
+    # Authorized GET status
+    r_status = client.get("/api/oblivion/secrets/status", headers=auth_headers)
+    assert r_status.status_code == 200
+    data = r_status.get_json()
+    assert data["secrets_scan_enabled"] is True
+    assert data["secrets_detected_count"] == 2
+
+    # Authorized POST toggle
+    r_toggle = client.post("/api/oblivion/secrets/toggle", headers=auth_headers, json={})
+    assert r_toggle.status_code == 200
+    assert r_toggle.get_json()["ok"] is True
+
+    # Check status again
+    r_status2 = client.get("/api/oblivion/secrets/status", headers=auth_headers)
+    assert r_status2.status_code == 200
+    assert r_status2.get_json()["secrets_scan_enabled"] is False
+
+
+def test_oblivion_network_allow_list_endpoints(client, auth_headers, monkeypatch):
+    """GET and POST /api/network/status, /toggle, and /allow endpoints."""
+    class FakeNetworkBridge:
+        def __init__(self):
+            self.enabled = False
+            self.domains = ["github.com", "crates.io"]
+
+        def request(self, method, path, body=None):
+            if path in ("/api/network/status", "/api/oblivion/network/status"):
+                return 200, json.dumps({"network_allow_list_enabled": self.enabled, "allowed_domains": self.domains}), "application/json"
+            if path in ("/api/network/toggle", "/api/oblivion/network/toggle"):
+                self.enabled = not self.enabled
+                return 200, json.dumps({"ok": True, "message": f"Network allow list toggled ({'enabled' if self.enabled else 'disabled'})"}), "application/json"
+            if path in ("/api/network/allow", "/api/oblivion/network/allow"):
+                d = (body or {}).get("domain", "")
+                if d and d not in self.domains:
+                    self.domains.append(d)
+                return 200, json.dumps({"ok": True, "domain": d}), "application/json"
+            return 404, json.dumps({"error": "not found"}), "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeNetworkBridge())
+
+    # Unauthorized
+    assert client.get("/api/oblivion/network/status").status_code == 403
+    assert client.post("/api/oblivion/network/toggle").status_code == 403
+    assert client.post("/api/oblivion/network/allow").status_code == 403
+
+    # Authorized GET status
+    r_status = client.get("/api/oblivion/network/status", headers=auth_headers)
+    assert r_status.status_code == 200
+    data = r_status.get_json()
+    assert data["network_allow_list_enabled"] is False
+    assert len(data["allowed_domains"]) == 2
+
+    # Authorized POST toggle
+    r_toggle = client.post("/api/oblivion/network/toggle", headers=auth_headers, json={})
+    assert r_toggle.status_code == 200
+    assert r_toggle.get_json()["ok"] is True
+
+    # Authorized POST allow
+    r_allow = client.post("/api/oblivion/network/allow", headers=auth_headers, json={"domain": "docs.rs"})
+    assert r_allow.status_code == 200
+    assert r_allow.get_json()["domain"] == "docs.rs"
+
+    # Status shows updated
+    r_status2 = client.get("/api/oblivion/network/status", headers=auth_headers)
+    assert r_status2.status_code == 200
+    assert r_status2.get_json()["network_allow_list_enabled"] is True
+    assert "docs.rs" in r_status2.get_json()["allowed_domains"]
+
+
 def false_or_true(val):
     return val

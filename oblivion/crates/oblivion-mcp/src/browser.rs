@@ -133,6 +133,7 @@ struct PageState {
 pub struct BrowserTool {
     hub: McpHub,
     state: StdMutex<PageState>,
+    network_allow_list: StdMutex<Option<oblivion_tools::NetworkAllowList>>,
 }
 
 impl BrowserTool {
@@ -155,7 +156,16 @@ impl BrowserTool {
         Self {
             hub: McpHub::new(vec![config]),
             state: StdMutex::new(PageState::default()),
+            network_allow_list: StdMutex::new(None),
         }
+    }
+
+    pub fn set_network_allow_list(&self, list: oblivion_tools::NetworkAllowList) {
+        *self.network_allow_list.lock().unwrap() = Some(list);
+    }
+
+    pub fn network_allow_list(&self) -> Option<oblivion_tools::NetworkAllowList> {
+        self.network_allow_list.lock().unwrap().clone()
     }
 
     pub async fn shutdown(&self) {
@@ -269,7 +279,11 @@ impl BrowserTool {
         let (tool, call_args) = match action {
             "open" => {
                 let url = s("url").filter(|u| !u.is_empty()).ok_or("open needs 'url'")?;
-                ("browser_navigate", json!({ "url": normalize_url(url) }))
+                let norm = normalize_url(url);
+                if let Some(ref al) = *self.network_allow_list.lock().unwrap() {
+                    al.check_url(&norm)?;
+                }
+                ("browser_navigate", json!({ "url": norm }))
             }
             "snapshot" => ("browser_snapshot", json!({})),
             "click" | "type" | "select" => {
@@ -408,6 +422,10 @@ impl ToolProvider for BrowserTool {
         name == "browser"
     }
 
+    fn is_untrusted(&self, _name: &str, _args: &Value) -> bool {
+        true
+    }
+
     fn risk(&self, _name: &str, args: &Value) -> Risk {
         let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim();
         let on = match self.url() {
@@ -415,6 +433,15 @@ impl ToolProvider for BrowserTool {
             u => format!(" on {u}"),
         };
         match s("action") {
+            "open" => {
+                let url = normalize_url(s("url"));
+                if let Some(ref al) = *self.network_allow_list.lock().unwrap() {
+                    if !al.is_allowed(&url) {
+                        return Risk::Ask(format!("open {url} (outside network allow list)"));
+                    }
+                }
+                Risk::Safe
+            }
             "screenshot" => Risk::Safe,
             "click" | "type" => {
                 let label = self.label_of(s("ref")).unwrap_or_default();

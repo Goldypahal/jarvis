@@ -1053,6 +1053,7 @@ pub fn is_low_risk_action(tool: &str, summary: &str) -> bool {
         "reboot",
         "unlink",
         "overwrite",
+        "untrusted content",
     ];
     for kw in dangerous_keywords {
         if s_lower.contains(kw) {

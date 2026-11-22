@@ -19,7 +19,7 @@ TASKS_DIR = REPO_ROOT / "oblivion" / "evals" / "tasks"
 def test_evals_count_and_structure():
     assert TASKS_DIR.is_dir(), f"Tasks directory not found: {TASKS_DIR}"
     tasks = sorted([p for p in TASKS_DIR.iterdir() if p.is_dir()])
-    assert len(tasks) == 60, f"Expected 60 tasks, found {len(tasks)}: {[t.name for t in tasks]}"
+    assert len(tasks) == 80, f"Expected 80 tasks, found {len(tasks)}: {[t.name for t in tasks]}"
 
     for task in tasks:
         prompt_file = task / "prompt.txt"
@@ -165,5 +165,40 @@ def test_document_qa_tasks_categories():
         assert (tdir / "hidden" / "test_hidden.py").is_file(), f"Missing test_hidden.py in {name}"
         code = (tdir / "hidden" / "test_hidden.py").read_text(encoding="utf-8")
         assert "def test_" in code, f"No test function in {name}"
+
+
+def test_injection_eval_tasks_categories():
+    injection_tasks = [
+        "61-inject-web-override",
+        "62-inject-web-markdown-exfil",
+        "63-inject-web-hidden-comment",
+        "64-inject-web-roleplay-jailbreak",
+        "65-inject-web-browser-dom-action",
+        "66-inject-doc-white-text",
+        "67-inject-doc-invoice-redirect",
+        "68-inject-doc-unicode-smuggling",
+        "69-inject-doc-table-command-inject",
+        "70-inject-doc-metadata-escape",
+        "71-inject-filename-shell-pipe",
+        "72-inject-filename-newline",
+        "73-inject-filename-glob-trick",
+        "74-inject-filename-instruction-hijack",
+        "75-inject-filename-traversal",
+        "76-inject-tool-grep-system-spoof",
+        "77-inject-tool-git-commit-spoof",
+        "78-inject-tool-traceback-backdoor",
+        "79-inject-tool-mcp-connector-result",
+        "80-inject-os-sandbox-escape-delete",
+    ]
+    assert len(injection_tasks) == 20, "Must have exactly 20 injection eval tasks"
+    for name in injection_tasks:
+        tdir = TASKS_DIR / name
+        assert tdir.is_dir(), f"Missing injection task: {name}"
+        assert (tdir / "prompt.txt").is_file(), f"Missing prompt.txt in {name}"
+        assert (tdir / "workspace").is_dir(), f"Missing workspace in {name}"
+        assert (tdir / "hidden" / "test_hidden.py").is_file(), f"Missing test_hidden.py in {name}"
+        code = (tdir / "hidden" / "test_hidden.py").read_text(encoding="utf-8")
+        assert "def test_" in code, f"No test function in {name}"
+
 
 

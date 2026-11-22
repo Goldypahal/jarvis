@@ -1,0 +1,1 @@
+Read research_spec.md and write the document title to title.txt.

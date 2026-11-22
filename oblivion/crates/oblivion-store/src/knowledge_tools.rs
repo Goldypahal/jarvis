@@ -90,6 +90,10 @@ impl ToolProvider for KnowledgeTools {
         name == "knowledge_search"
     }
 
+    fn is_untrusted(&self, _name: &str, _args: &Value) -> bool {
+        true
+    }
+
     fn risk(&self, _name: &str, _args: &Value) -> Risk {
         Risk::Safe
     }
