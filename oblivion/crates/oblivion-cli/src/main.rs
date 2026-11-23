@@ -800,6 +800,7 @@ async fn run() -> Result<()> {
         prefer: cfg.routing.subagent.clone(),
     });
     agent.set_rules(rules);
+    agent.set_hook_runner(oblivion_core::HookRunner::new(cfg.hooks.clone()));
     if let Ok(wm) = oblivion_core::WorktreeManager::new(&root) {
         agent.set_worktree_manager(Arc::new(wm));
     }
@@ -912,6 +913,7 @@ async fn run() -> Result<()> {
                     ag.summary_prefer = cfg_clone.routing.summary.clone();
                     ag.offline = cfg_clone.routing.offline || cli_offline;
                     ag.routing_rules = cfg_clone.routing.rules.clone();
+                    ag.set_hook_runner(oblivion_core::HookRunner::new(cfg_clone.hooks.clone()));
                     Ok(ag)
                 });
             Arc::new(crate::schedule_runner::ScheduleRunner::new(

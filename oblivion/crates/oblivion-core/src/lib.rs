@@ -6,6 +6,7 @@ pub mod compact;
 pub mod config;
 pub mod extract;
 pub mod hardware;
+pub mod hook;
 pub mod ollama;
 pub mod prompt;
 pub mod routing;
@@ -26,6 +27,7 @@ pub use extract::{
     RecallFuture,
 };
 pub use hardware::{detect_hardware, recommend_model, HardwareInfo, ModelRecommendation};
+pub use hook::{HookActionOnFailure, HookEntry, HookEvent, HookRunner, HookSettings};
 pub use oblivion_providers::ImageAttachment;
 pub use ollama::{
     format_bytes, OllamaClient, OllamaModel, OllamaModelDetails, OllamaPullProgress,

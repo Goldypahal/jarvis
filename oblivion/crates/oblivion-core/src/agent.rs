@@ -134,6 +134,7 @@ pub struct Agent {
     turn_marks: Vec<usize>,
     subagents: Option<Arc<SubagentFactory>>,
     worktree_manager: Option<Arc<crate::worktree::WorktreeManager>>,
+    pub hook_runner: crate::hook::HookRunner,
 }
 
 impl Agent {
@@ -184,7 +185,13 @@ impl Agent {
             turn_marks: Vec::new(),
             subagents: None,
             worktree_manager: None,
+            hook_runner: crate::hook::HookRunner::default(),
         }
+    }
+
+    /// Set tool execution hooks.
+    pub fn set_hook_runner(&mut self, runner: crate::hook::HookRunner) {
+        self.hook_runner = runner;
     }
 
     /// Update the approver implementation.
@@ -1187,7 +1194,50 @@ impl Agent {
                     }
                 }
 
+                // Run pre-tool hooks
+                let root_path = self.tools.root().to_path_buf();
+                match self.hook_runner.run_pre(&name, &args, &root_path) {
+                    Ok(warnings) => {
+                        for warn in warnings {
+                            on_event(AgentEvent::Notice(format!("⚠ Hook warning: {warn}")));
+                        }
+                    }
+                    Err(block_err) => {
+                        on_event(AgentEvent::Notice(format!(
+                            "⊘ Blocked by hook: {block_err}"
+                        )));
+                        on_event(AgentEvent::ToolEnd {
+                            name: name.clone(),
+                            preview: "blocked by hook".into(),
+                            is_error: true,
+                            output: block_err.clone(),
+                        });
+                        self.session
+                            .messages
+                            .push(Message::tool_result(&call.id, block_err));
+                        self.save();
+                        continue;
+                    }
+                }
+
                 let out = self.tools.execute(&name, &args).await;
+
+                // Run post-tool hooks
+                match self
+                    .hook_runner
+                    .run_post(&name, &args, &out.text, out.is_error, &root_path)
+                {
+                    Ok(warnings) => {
+                        for warn in warnings {
+                            on_event(AgentEvent::Notice(format!("⚠ Hook warning: {warn}")));
+                        }
+                    }
+                    Err(post_err) => {
+                        on_event(AgentEvent::Notice(format!(
+                            "⚠ Post-tool hook error: {post_err}"
+                        )));
+                    }
+                }
                 if !out.is_error && out.untrusted {
                     let was_untrusted = self.untrusted_content;
                     self.untrusted_content = true;

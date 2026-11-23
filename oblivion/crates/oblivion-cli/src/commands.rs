@@ -3,7 +3,9 @@
 //! UI and the web UI can each show it their own way.
 
 use anyhow::{Context, Result};
-use oblivion_core::{Agent, AgentEvent, ApprovalMode, WorktreeStatus};
+use oblivion_core::{
+    Agent, AgentEvent, ApprovalMode, HookActionOnFailure, HookEvent, WorktreeStatus,
+};
 use oblivion_mcp::McpHub;
 use oblivion_skills::SkillSet;
 use oblivion_tools::TodoList;
@@ -103,6 +105,7 @@ pub const HELP: &str = "\
 /network       show or configure network allow list (/network on|off|add <d>|remove <d>)
 /review        inspect and merge worktree sub-agents (/review list|diff <id>|merge <id>|reject <id>|spawn <name> <task>)
 /worktrees     alias for /review
+/hooks         show or toggle configured tool hooks (/hooks list|on|off)
 /skills        list skills; run one with /<skill-name> [request]
 /mcp           list MCP servers and their tools
 /exit          quit";
@@ -436,6 +439,47 @@ pub async fn handle_command(
                 }
                 _ => "Usage: /review [list|diff <id>|merge <id>|reject <id>|spawn <name> <prompt>]"
                     .to_string(),
+            }
+        }
+        "hooks" => {
+            if arg == "off" {
+                agent.hook_runner.settings.enabled = false;
+                "Tool hooks DISABLED.".to_string()
+            } else if arg == "on" {
+                agent.hook_runner.settings.enabled = true;
+                "Tool hooks ENABLED.".to_string()
+            } else {
+                let s = &agent.hook_runner.settings;
+                let status = if s.enabled { "ENABLED" } else { "DISABLED" };
+                if s.definitions.is_empty() {
+                    format!("Hooks are {status}, but no hook definitions are configured in oblivion.toml.")
+                } else {
+                    let mut lines = Vec::new();
+                    lines.push(format!(
+                        "Tool hooks ({status}, {} defined):",
+                        s.definitions.len()
+                    ));
+                    lines.push(format!(
+                        "{:<10} {:<16} {:<8} {:<10} COMMAND",
+                        "EVENT", "TOOL", "ENABLED", "ON_FAILURE"
+                    ));
+                    lines.push("-".repeat(70));
+                    for h in &s.definitions {
+                        let ev = match h.event {
+                            HookEvent::PreTool => "pre_tool",
+                            HookEvent::PostTool => "post_tool",
+                        };
+                        let on_fail = match h.on_failure {
+                            HookActionOnFailure::Block => "block",
+                            HookActionOnFailure::Warn => "warn",
+                        };
+                        lines.push(format!(
+                            "{:<10} {:<16} {:<8} {:<10} {}",
+                            ev, h.tool, h.enabled, on_fail, h.command
+                        ));
+                    }
+                    lines.join("\n")
+                }
             }
         }
         "session" => format!("Session {}", agent.session.id),
@@ -1598,6 +1642,80 @@ mod tests {
         .unwrap();
         if let Command::Done(txt) = res {
             assert!(txt.contains("Deleted collection"));
+        } else {
+            panic!("expected Command::Done");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_hooks_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tx, _rx) = crate::app::channels();
+        let approvals = crate::app::Approvals::new(tx);
+        let tools = oblivion_tools::ToolBox::new(
+            tmp.path(),
+            oblivion_tools::Shell::Cmd,
+            tmp.path().join(".snap"),
+        );
+        let mut a = Agent::new(
+            oblivion_providers::Router::new(vec![]),
+            tools,
+            approvals.approver(),
+            ApprovalMode::Ask,
+            10,
+            "system".into(),
+        );
+
+        a.set_hook_runner(oblivion_core::HookRunner::new(
+            oblivion_core::HookSettings {
+                enabled: true,
+                definitions: vec![oblivion_core::HookEntry {
+                    event: oblivion_core::HookEvent::PreTool,
+                    tool: "shell".into(),
+                    command: "echo pre-check".into(),
+                    cwd: None,
+                    timeout_secs: 5,
+                    on_failure: oblivion_core::HookActionOnFailure::Block,
+                    enabled: true,
+                }],
+            },
+        ));
+
+        let skills = SkillSet::default();
+        let hub = McpHub::new(vec![]);
+        let mut sink = |_e: AgentEvent| {};
+
+        // 1. /hooks list shows configured hook
+        let res = handle_command(&mut a, &skills, &hub, None, "hooks list", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Tool hooks (ENABLED, 1 defined):"));
+            assert!(txt.contains("pre_tool"));
+            assert!(txt.contains("shell"));
+            assert!(txt.contains("echo pre-check"));
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 2. /hooks off disables hooks
+        let res = handle_command(&mut a, &skills, &hub, None, "hooks off", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Tool hooks DISABLED."));
+            assert!(!a.hook_runner.settings.enabled);
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 3. /hooks on re-enables hooks
+        let res = handle_command(&mut a, &skills, &hub, None, "hooks on", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Tool hooks ENABLED."));
+            assert!(a.hook_runner.settings.enabled);
         } else {
             panic!("expected Command::Done");
         }
