@@ -107,7 +107,7 @@ Current milestone: **Month 9 — parallel agents, hooks, gallery** · Branch: `r
 
 ## Month 9 — parallel agents, hooks, gallery
 - [x] Write-capable sub-agents in git worktrees with a review/merge screen — 2026-11-22, 2091d98, cargo test: 298 passed; pytest: 99 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; parallel worktree subagents, review diff/merge/reject API and CLI commands, desktop Review window verified in light and dark themes
-- [x] Hooks before/after tool calls — 2026-11-23, in-progress, cargo test: 302 passed; pytest: 99 passed; clippy: 0 warnings; cargo fmt: clean; pre/post tool hooks in config, block/warn failure modes, env context, /hooks CLI commands
+- [x] Hooks before/after tool calls — 2026-11-23, 2da8ff3, cargo test: 302 passed; pytest: 99 passed; clippy: 0 warnings; cargo fmt: clean; pre/post tool hooks in config, block/warn failure modes, env context, /hooks CLI commands
 - [ ] Skill and connector gallery with permission preview
 - [ ] One-click "save failed run as eval"; weekly pass-rate report
 - [ ] Milestone check
