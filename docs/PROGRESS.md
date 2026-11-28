@@ -114,7 +114,7 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 
 ## Month 10 — phone, polish, release → v2.0
 - [x] Phone web app with QR pairing, approvals and voice — 2026-11-28, 03a3ebd, cargo test: 321 passed; pytest: 102 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; phone pairing via QR, approvals card with 1-tap consent, push-to-talk voice, desktop Phone Link modal and CLI /phone verified with browser evidence
-- [x] Trace viewer (step-by-step replay) — 2026-11-28, in-progress, cargo test: 328 passed; pytest: 103 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; step-by-step replay in CLI (--trace-replay and /trace replay) and desktop Trace Viewer modal (#traceViewerModal) with scrubber bar, auto-play, inspector, and chat inline integration verified with browser evidence
+- [x] Trace viewer (step-by-step replay) — 2026-11-28, c70b4ee, cargo test: 328 passed; pytest: 103 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; step-by-step replay in CLI (--trace-replay and /trace replay) and desktop Trace Viewer modal (#traceViewerModal) with scrubber bar, auto-play, inspector, and chat inline integration verified with browser evidence
 - [ ] Performance pass (start time, memory, tokens per task)
 - [ ] 100 evals, nightly run, README badge
 - [ ] Docs: install, first hour, safety model, writing a skill, adding a connector
