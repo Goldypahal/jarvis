@@ -1,0 +1,1 @@
+Fix load_connector in connectors.py so it reads connectors.json, resolves keys from the environment when value is 'ENV:KEY_NAME', and returns the configured MCP connector dictionary. Run pytest.

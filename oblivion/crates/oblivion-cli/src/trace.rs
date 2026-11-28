@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_TRACE_FILES: usize = 50;
 pub const MAX_TRACE_BYTES: u64 = 5 * 1024 * 1024; // 5 MB
 
+pub static TEST_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TraceEntry {
@@ -79,6 +81,60 @@ pub enum TraceEntry {
         timestamp: String,
         message: String,
     },
+}
+
+/// A single sequential, replayable step in an execution trace.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TraceStep {
+    pub index: usize,
+    pub timestamp: String,
+    pub offset_ms: u64,
+    pub step_type: String, // "start", "model", "fallback", "tool", "approval", "turn_end", "notice", "overflow"
+    pub title: String,
+    pub summary: String,
+    pub detail: Option<String>,
+    pub tool_name: Option<String>,
+    pub tool_args: Option<String>,
+    pub tool_output: Option<String>,
+    pub is_error: bool,
+    pub duration_ms: Option<u64>,
+    pub approval_decision: Option<String>,
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub outcome: Option<String>,
+}
+
+/// Structured replay data for an entire trace run.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TraceRun {
+    pub run_id: String,
+    pub prompt: String,
+    pub cwd: String,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub duration_ms: u64,
+    pub model: Option<String>,
+    pub outcome: String,
+    pub total_steps: usize,
+    pub tool_calls_count: usize,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub error: Option<String>,
+    pub steps: Vec<TraceStep>,
+}
+
+/// Brief summary of a trace run for listing in UI and CLI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TraceSummary {
+    pub run_id: String,
+    pub prompt: String,
+    pub timestamp: String,
+    pub duration_ms: u64,
+    pub total_steps: usize,
+    pub tool_calls_count: usize,
+    pub outcome: String,
+    pub model: Option<String>,
+    pub file_size: u64,
 }
 
 pub struct Tracer {
@@ -415,6 +471,490 @@ fn list_traces(traces_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Calculate millisecond offset from the run start timestamp.
+fn calc_offset(start: &Option<chrono::DateTime<chrono::FixedOffset>>, ts: &str) -> u64 {
+    if let (Some(s), Ok(cur)) = (start, chrono::DateTime::parse_from_rfc3339(ts)) {
+        let diff = cur.signed_duration_since(*s);
+        if diff.num_milliseconds() > 0 {
+            return diff.num_milliseconds() as u64;
+        }
+    }
+    0
+}
+
+/// Load and parse a full trace into a sequential replay model (`TraceRun`).
+pub fn load_trace_run(traces_dir: &Path, id_or_prefix: &str) -> Result<TraceRun> {
+    let path = crate::eval_loop::find_trace_file(traces_dir, id_or_prefix)?;
+    let entries = crate::eval_loop::read_trace_entries(&path)?;
+    if entries.is_empty() {
+        bail!("Trace file {} is empty", path.display());
+    }
+
+    let mut run_id = String::new();
+    let mut prompt = String::new();
+    let mut cwd = String::new();
+    let mut started_at = String::new();
+    let mut ended_at = None;
+    let mut duration_ms = 0u64;
+    let mut model = None;
+    let mut outcome = "running".to_string();
+    let mut tool_calls_count = 0usize;
+    let mut prompt_tokens = 0u64;
+    let mut completion_tokens = 0u64;
+    let mut error = None;
+
+    let mut start_dt: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+    let mut steps: Vec<TraceStep> = Vec::new();
+
+    for entry in entries {
+        match entry {
+            TraceEntry::Start {
+                run_id: r_id,
+                timestamp,
+                prompt: p,
+                cwd: c,
+            } => {
+                run_id = r_id;
+                prompt = p.clone();
+                cwd = c;
+                started_at = timestamp.clone();
+                start_dt = chrono::DateTime::parse_from_rfc3339(&timestamp).ok();
+                steps.push(TraceStep {
+                    index: steps.len(),
+                    timestamp: timestamp.clone(),
+                    offset_ms: 0,
+                    step_type: "start".into(),
+                    title: "User Prompt".into(),
+                    summary: p.clone(),
+                    detail: Some(p),
+                    tool_name: None,
+                    tool_args: None,
+                    tool_output: None,
+                    is_error: false,
+                    duration_ms: None,
+                    approval_decision: None,
+                    prompt_tokens: None,
+                    completion_tokens: None,
+                    outcome: None,
+                });
+            }
+            TraceEntry::Model { timestamp, label } => {
+                let offset_ms = calc_offset(&start_dt, &timestamp);
+                model = Some(label.clone());
+                steps.push(TraceStep {
+                    index: steps.len(),
+                    timestamp,
+                    offset_ms,
+                    step_type: "model".into(),
+                    title: format!("Model: {label}"),
+                    summary: format!("Selected model {label}"),
+                    detail: Some(format!("Model requested: {label}")),
+                    tool_name: None,
+                    tool_args: None,
+                    tool_output: None,
+                    is_error: false,
+                    duration_ms: None,
+                    approval_decision: None,
+                    prompt_tokens: None,
+                    completion_tokens: None,
+                    outcome: None,
+                });
+            }
+            TraceEntry::Fallback {
+                timestamp,
+                from,
+                reason,
+            } => {
+                let offset_ms = calc_offset(&start_dt, &timestamp);
+                steps.push(TraceStep {
+                    index: steps.len(),
+                    timestamp,
+                    offset_ms,
+                    step_type: "fallback".into(),
+                    title: format!("Fallback from {from}"),
+                    summary: format!("Failed over from {from}: {reason}"),
+                    detail: Some(reason),
+                    tool_name: None,
+                    tool_args: None,
+                    tool_output: None,
+                    is_error: true,
+                    duration_ms: None,
+                    approval_decision: None,
+                    prompt_tokens: None,
+                    completion_tokens: None,
+                    outcome: None,
+                });
+            }
+            TraceEntry::ToolStart {
+                timestamp,
+                name,
+                summary,
+                detail,
+            } => {
+                let offset_ms = calc_offset(&start_dt, &timestamp);
+                tool_calls_count += 1;
+                steps.push(TraceStep {
+                    index: steps.len(),
+                    timestamp,
+                    offset_ms,
+                    step_type: "tool".into(),
+                    title: format!("Tool: {name}"),
+                    summary: if summary.is_empty() {
+                        format!("Calling {name}")
+                    } else {
+                        summary
+                    },
+                    detail: if detail.is_empty() {
+                        None
+                    } else {
+                        Some(detail.clone())
+                    },
+                    tool_name: Some(name),
+                    tool_args: if detail.is_empty() {
+                        None
+                    } else {
+                        Some(detail)
+                    },
+                    tool_output: None,
+                    is_error: false,
+                    duration_ms: None,
+                    approval_decision: None,
+                    prompt_tokens: None,
+                    completion_tokens: None,
+                    outcome: None,
+                });
+            }
+            TraceEntry::ToolEnd {
+                timestamp,
+                name,
+                duration_ms: d_ms,
+                is_error,
+                preview,
+            } => {
+                let offset_ms = calc_offset(&start_dt, &timestamp);
+                let matched = steps.iter_mut().rev().find(|s| {
+                    s.step_type == "tool"
+                        && s.tool_name.as_deref() == Some(&name)
+                        && s.tool_output.is_none()
+                });
+                if let Some(tool_step) = matched {
+                    tool_step.duration_ms = Some(d_ms);
+                    tool_step.is_error = is_error;
+                    tool_step.tool_output = Some(preview.clone());
+                    if is_error {
+                        tool_step.summary = format!("Tool {name} failed ({d_ms}ms)");
+                    } else if !tool_step.summary.contains("ms)") {
+                        tool_step.summary = format!("{} ({d_ms}ms)", tool_step.summary);
+                    }
+                } else {
+                    tool_calls_count += 1;
+                    steps.push(TraceStep {
+                        index: steps.len(),
+                        timestamp,
+                        offset_ms,
+                        step_type: "tool".into(),
+                        title: format!("Tool: {name}"),
+                        summary: format!("Completed {name} ({d_ms}ms)"),
+                        detail: None,
+                        tool_name: Some(name),
+                        tool_args: None,
+                        tool_output: Some(preview),
+                        is_error,
+                        duration_ms: Some(d_ms),
+                        approval_decision: None,
+                        prompt_tokens: None,
+                        completion_tokens: None,
+                        outcome: None,
+                    });
+                }
+            }
+            TraceEntry::Approval {
+                timestamp,
+                tool,
+                summary,
+                decision,
+                ..
+            } => {
+                let offset_ms = calc_offset(&start_dt, &timestamp);
+                let is_deny = decision.eq_ignore_ascii_case("deny")
+                    || decision.eq_ignore_ascii_case("denied");
+                steps.push(TraceStep {
+                    index: steps.len(),
+                    timestamp,
+                    offset_ms,
+                    step_type: "approval".into(),
+                    title: format!("Approval: {tool}"),
+                    summary: if summary.is_empty() {
+                        format!("Decision: {decision}")
+                    } else {
+                        format!("{summary} [{decision}]")
+                    },
+                    detail: Some(format!(
+                        "Tool: {tool}\nDecision: {decision}\nSummary: {summary}"
+                    )),
+                    tool_name: Some(tool),
+                    tool_args: None,
+                    tool_output: None,
+                    is_error: is_deny,
+                    duration_ms: None,
+                    approval_decision: Some(decision),
+                    prompt_tokens: None,
+                    completion_tokens: None,
+                    outcome: None,
+                });
+            }
+            TraceEntry::TurnEnd {
+                timestamp,
+                duration_ms: d_ms,
+                steps: s_count,
+                tool_calls: t_calls,
+                prompt_tokens: p_tok,
+                completion_tokens: c_tok,
+                outcome: out,
+                error: err,
+            } => {
+                let offset_ms = calc_offset(&start_dt, &timestamp);
+                ended_at = Some(timestamp.clone());
+                duration_ms = d_ms;
+                prompt_tokens = p_tok;
+                completion_tokens = c_tok;
+                outcome = out.clone();
+                error = err.clone();
+                if t_calls > tool_calls_count {
+                    tool_calls_count = t_calls;
+                }
+                steps.push(TraceStep {
+                    index: steps.len(),
+                    timestamp,
+                    offset_ms,
+                    step_type: "turn_end".into(),
+                    title: format!("Turn Finished: {out}"),
+                    summary: format!(
+                        "{s_count} turn steps, {t_calls} actions, {p_tok}+{c_tok} tokens ({d_ms}ms)"
+                    ),
+                    detail: err.clone(),
+                    tool_name: None,
+                    tool_args: None,
+                    tool_output: None,
+                    is_error: out != "done",
+                    duration_ms: Some(d_ms),
+                    approval_decision: None,
+                    prompt_tokens: Some(p_tok),
+                    completion_tokens: Some(c_tok),
+                    outcome: Some(out),
+                });
+            }
+            TraceEntry::Notice { timestamp, text } => {
+                let offset_ms = calc_offset(&start_dt, &timestamp);
+                steps.push(TraceStep {
+                    index: steps.len(),
+                    timestamp,
+                    offset_ms,
+                    step_type: "notice".into(),
+                    title: "Notice".into(),
+                    summary: text.clone(),
+                    detail: Some(text),
+                    tool_name: None,
+                    tool_args: None,
+                    tool_output: None,
+                    is_error: false,
+                    duration_ms: None,
+                    approval_decision: None,
+                    prompt_tokens: None,
+                    completion_tokens: None,
+                    outcome: None,
+                });
+            }
+            TraceEntry::Overflow { timestamp, message } => {
+                let offset_ms = calc_offset(&start_dt, &timestamp);
+                steps.push(TraceStep {
+                    index: steps.len(),
+                    timestamp,
+                    offset_ms,
+                    step_type: "overflow".into(),
+                    title: "Trace Overflow".into(),
+                    summary: message.clone(),
+                    detail: Some(message),
+                    tool_name: None,
+                    tool_args: None,
+                    tool_output: None,
+                    is_error: true,
+                    duration_ms: None,
+                    approval_decision: None,
+                    prompt_tokens: None,
+                    completion_tokens: None,
+                    outcome: None,
+                });
+            }
+        }
+    }
+
+    // Re-index steps
+    for (i, step) in steps.iter_mut().enumerate() {
+        step.index = i;
+    }
+
+    let total_steps = steps.len();
+
+    Ok(TraceRun {
+        run_id,
+        prompt,
+        cwd,
+        started_at,
+        ended_at,
+        duration_ms,
+        model,
+        outcome,
+        total_steps,
+        tool_calls_count,
+        prompt_tokens,
+        completion_tokens,
+        error,
+        steps,
+    })
+}
+
+/// List summaries of all recorded traces.
+pub fn list_trace_summaries(traces_dir: &Path, limit: usize) -> Result<Vec<TraceSummary>> {
+    if !traces_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut files: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
+    for entry in fs::read_dir(traces_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+            let mtime = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            files.push((path, mtime));
+        }
+    }
+    // Newest first
+    files.sort_by_key(|a| std::cmp::Reverse(a.1));
+
+    let mut summaries = Vec::new();
+    for (path, _) in files.into_iter().take(limit) {
+        if let Ok(metadata) = fs::metadata(&path) {
+            let file_size = metadata.len();
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            if let Ok(run) = load_trace_run(traces_dir, stem) {
+                summaries.push(TraceSummary {
+                    run_id: run.run_id,
+                    prompt: run.prompt,
+                    timestamp: run.started_at,
+                    duration_ms: run.duration_ms,
+                    total_steps: run.total_steps,
+                    tool_calls_count: run.tool_calls_count,
+                    outcome: run.outcome,
+                    model: run.model,
+                    file_size,
+                });
+            }
+        }
+    }
+    Ok(summaries)
+}
+
+/// Formats a complete human-readable step-by-step trace replay for terminal inspection.
+pub fn format_trace_replay(traces_dir: &Path, id_or_prefix: &str) -> Result<String> {
+    let run = load_trace_run(traces_dir, id_or_prefix)?;
+    let mut out = String::new();
+    out.push_str(
+        "================================================================================\n",
+    );
+    out.push_str(&format!(
+        "                   TRACE REPLAY: {}\n",
+        run.run_id
+    ));
+    out.push_str(
+        "================================================================================\n",
+    );
+    out.push_str(&format!("Prompt:   {}\n", run.prompt));
+    out.push_str(&format!("Started:  {}\n", run.started_at));
+    if let Some(m) = &run.model {
+        out.push_str(&format!("Model:    {}\n", m));
+    }
+    out.push_str(&format!(
+        "Outcome:  {} (Duration: {} ms, Tokens: {} in / {} out)\n",
+        run.outcome.to_uppercase(),
+        run.duration_ms,
+        run.prompt_tokens,
+        run.completion_tokens
+    ));
+    out.push_str(&format!(
+        "Steps:    {} (Tool calls: {})\n",
+        run.total_steps, run.tool_calls_count
+    ));
+    out.push_str(
+        "--------------------------------------------------------------------------------\n",
+    );
+
+    for s in &run.steps {
+        let offset_sec = (s.offset_ms as f64) / 1000.0;
+        let type_tag = s.step_type.to_uppercase();
+        let status_tag = if s.is_error { " [ERROR]" } else { "" };
+        out.push_str(&format!(
+            "[{}/{}] (+{:.2}s) [{}] {}{}\n",
+            s.index + 1,
+            run.total_steps,
+            offset_sec,
+            type_tag,
+            s.title,
+            status_tag
+        ));
+        if !s.summary.is_empty() && s.summary != s.title {
+            out.push_str(&format!("  Summary:  {}\n", s.summary));
+        }
+        if let Some(args) = &s.tool_args {
+            out.push_str(&format!("  Input:    {}\n", args.replace('\n', " ")));
+        }
+        if let Some(res) = &s.tool_output {
+            let preview = if res.len() > 120 {
+                format!("{}…", &res[..119])
+            } else {
+                res.clone()
+            };
+            out.push_str(&format!("  Output:   {}\n", preview.replace('\n', " ")));
+        }
+        if let Some(dec) = &s.approval_decision {
+            out.push_str(&format!("  Decision: {}\n", dec.to_uppercase()));
+        }
+        if let Some(d) = s.duration_ms {
+            out.push_str(&format!("  Duration: {} ms\n", d));
+        }
+        out.push_str(
+            "--------------------------------------------------------------------------------\n",
+        );
+    }
+    out.push_str(
+        "================================================================================\n",
+    );
+    out.push_str(&format!(
+        "Replay complete: {} total steps.\n",
+        run.total_steps
+    ));
+    Ok(out)
+}
+
+/// Print formatted trace replay to stdout.
+pub fn replay_trace_terminal(traces_dir: &Path, id_or_prefix: &str) -> Result<()> {
+    let formatted = format_trace_replay(traces_dir, id_or_prefix)?;
+    print!("{formatted}");
+    Ok(())
+}
+
+/// Read entire trace raw string.
+pub fn print_trace_string(traces_dir: &Path, id: &str) -> Result<String> {
+    let path = crate::eval_loop::find_trace_file(traces_dir, id)?;
+    let content = fs::read_to_string(&path)?;
+    Ok(content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,5 +1060,90 @@ mod tests {
 
         // Unknown ID
         assert!(print_trace(&traces_dir, "non-existent-id").is_err());
+    }
+
+    #[test]
+    fn test_trace_run_parsing_and_stepping() {
+        let dir = tempdir().unwrap();
+        let traces_dir = dir.path().join("traces");
+
+        let tracer = Tracer::start(&traces_dir, "Analyze memory usage in app", dir.path()).unwrap();
+        let run_id = tracer.run_id.clone();
+
+        tracer.record_model("groq/llama-3.3-70b");
+        tracer.record_tool_start("read_file", "Read Cargo.toml", "Cargo.toml");
+        tracer.record_tool_end("read_file", "[workspace]\nmembers = [...]", false);
+        tracer.record_approval(42, "shell", "cargo check", "allow");
+        tracer.record_tool_start("shell", "Run cargo check", "cargo check");
+        tracer.record_tool_end("shell", "Finished `dev` profile", false);
+        tracer.finish(4, 2, 250, 110, "done", None);
+
+        let run = load_trace_run(&traces_dir, &run_id).unwrap();
+        assert_eq!(run.run_id, run_id);
+        assert_eq!(run.prompt, "Analyze memory usage in app");
+        assert_eq!(run.outcome, "done");
+        assert_eq!(run.model.as_deref(), Some("groq/llama-3.3-70b"));
+        assert_eq!(run.tool_calls_count, 2);
+        assert_eq!(run.prompt_tokens, 250);
+        assert_eq!(run.completion_tokens, 110);
+
+        // Steps: 0: start, 1: model, 2: tool (read_file), 3: approval, 4: tool (shell), 5: turn_end
+        assert_eq!(run.steps.len(), 6);
+        assert_eq!(run.steps[0].step_type, "start");
+        assert_eq!(run.steps[1].step_type, "model");
+        assert_eq!(run.steps[2].step_type, "tool");
+        assert_eq!(run.steps[2].tool_name.as_deref(), Some("read_file"));
+        assert_eq!(run.steps[2].tool_args.as_deref(), Some("Cargo.toml"));
+        assert!(run.steps[2].tool_output.is_some());
+        assert!(!run.steps[2].is_error);
+
+        assert_eq!(run.steps[3].step_type, "approval");
+        assert_eq!(run.steps[3].approval_decision.as_deref(), Some("allow"));
+
+        assert_eq!(run.steps[4].step_type, "tool");
+        assert_eq!(run.steps[4].tool_name.as_deref(), Some("shell"));
+
+        assert_eq!(run.steps[5].step_type, "turn_end");
+        assert_eq!(run.steps[5].outcome.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn test_list_trace_summaries() {
+        let dir = tempdir().unwrap();
+        let traces_dir = dir.path().join("traces");
+
+        let tracer1 = Tracer::start(&traces_dir, "Task 1", dir.path()).unwrap();
+        tracer1.record_model("ollama/qwen2.5:7b");
+        tracer1.finish(1, 0, 50, 20, "done", None);
+
+        let tracer2 = Tracer::start(&traces_dir, "Task 2", dir.path()).unwrap();
+        tracer2.record_model("groq/llama-3.3-70b");
+        tracer2.finish(2, 1, 100, 40, "error", Some("Connection refused"));
+
+        let summaries = list_trace_summaries(&traces_dir, 10).unwrap();
+        assert_eq!(summaries.len(), 2);
+        let prompts: Vec<&str> = summaries.iter().map(|s| s.prompt.as_str()).collect();
+        assert!(prompts.contains(&"Task 1"));
+        assert!(prompts.contains(&"Task 2"));
+    }
+
+    #[test]
+    fn test_trace_replay_formatting() {
+        let dir = tempdir().unwrap();
+        let traces_dir = dir.path().join("traces");
+
+        let tracer = Tracer::start(&traces_dir, "Replay test prompt", dir.path()).unwrap();
+        let run_id = tracer.run_id.clone();
+        tracer.record_model("groq/llama-3.3-70b");
+        tracer.record_tool_start("read_file", "Read file", "test.txt");
+        tracer.record_tool_end("read_file", "file contents", false);
+        tracer.finish(2, 1, 80, 30, "done", None);
+
+        let replay = format_trace_replay(&traces_dir, &run_id).unwrap();
+        assert!(replay.contains("TRACE REPLAY:"));
+        assert!(replay.contains("Replay test prompt"));
+        assert!(replay.contains("[TOOL] Tool: read_file"));
+        assert!(replay.contains("file contents"));
+        assert!(replay.contains("Replay complete:"));
     }
 }

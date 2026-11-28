@@ -1,0 +1,1 @@
+In whitespace_cleaner.py, implement compress_multiline_whitespace(text: str) -> str that collapses any run of 3 or more consecutive newlines down to exactly 2 ('\n\n') and strips trailing whitespace from each line. Run pytest.

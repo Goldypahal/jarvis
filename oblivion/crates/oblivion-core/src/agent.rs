@@ -604,6 +604,7 @@ impl Agent {
     ) -> Result<bool> {
         let specs = self.all_specs();
         let budget = self.budget();
+        compact::compress_whitespace(&mut self.session.messages);
         let stage = if force {
             Stage::NeedsSummary
         } else {

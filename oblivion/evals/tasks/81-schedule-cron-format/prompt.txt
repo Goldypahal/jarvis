@@ -1,0 +1,1 @@
+Fix parse_cron_next in scheduler.py so it correctly computes the next run timestamp (in epoch seconds) for hourly ('0 * * * *') and daily ('0 9 * * *') cron schedules. Run pytest to test your fix.

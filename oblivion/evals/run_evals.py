@@ -154,6 +154,7 @@ def main() -> int:
     ap.add_argument("--small-model", action="store_true", help="enable small-model mode (short prompt, core tools, strict repair)")
     ap.add_argument("--only", nargs="*", default=[], help="task id prefixes to run")
     ap.add_argument("--timeout", type=int, default=300, help="seconds per task")
+    ap.add_argument("--nightly", action="store_true", help="enable nightly mode with automated badge and report generation")
     a = ap.parse_args()
 
     if not pathlib.Path(a.oblivion).exists():
@@ -228,6 +229,24 @@ def main() -> int:
 
     pass_rates_file.write_text(json.dumps(matrix, indent=2), encoding="utf-8")
     print(f"Updated model pass rate matrix in {pass_rates_file}")
+
+    # Generate Shields.io endpoint badge JSON & Markdown badge
+    badge_data = {
+        "schemaVersion": 1,
+        "label": "evals",
+        "message": f"{passed}/{total} passing ({rate:.0f}%)",
+        "color": "brightgreen" if rate >= 85.0 else ("yellow" if rate >= 70.0 else "red"),
+    }
+    badge_file = HERE / "results" / "badge.json"
+    badge_file.write_text(json.dumps(badge_data, indent=2), encoding="utf-8")
+
+    badge_md_file = HERE / "results" / "badge.md"
+    badge_md_file.write_text(
+        f"[![Nightly Evals](https://img.shields.io/badge/evals-{passed}%2F{total}%20passing-{badge_data['color']})](oblivion/evals)\n",
+        encoding="utf-8",
+    )
+    if a.nightly:
+        print(f"Nightly eval badge written: {badge_file} -> {badge_data['message']}")
 
     return 0 if passed == len(results) else 1
 

@@ -1,0 +1,1 @@
+In replay_timeline.py, implement index_trace_steps(events: list[dict]) -> list[dict] that assigns a 0-based 'step_index' to each event of kind 'model_turn', 'tool_call', or 'tool_result', discarding internal system heartbeats. Run pytest.

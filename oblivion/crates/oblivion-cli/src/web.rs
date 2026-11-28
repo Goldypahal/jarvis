@@ -29,6 +29,7 @@ use crate::app::{Controls, UiEvent};
 
 const PAGE: &str = include_str!("../web/index.html");
 const DESKTOP_PAGE: &str = include_str!("../../../../web/templates/index.html");
+const PHONE_PAGE: &str = include_str!("../web/phone.html");
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../../web/static/"]
@@ -126,9 +127,17 @@ pub struct WebState {
     pub wake_word_enabled: Arc<std::sync::atomic::AtomicBool>,
     pub scheduler: Option<Arc<crate::schedule_runner::ScheduleRunner>>,
     pub worktree_manager: Option<Arc<oblivion_core::WorktreeManager>>,
+    pub phone_manager: Option<Arc<crate::phone::PhoneManager>>,
 }
 
 impl WebState {
+    pub fn get_phone_manager(&self) -> Arc<crate::phone::PhoneManager> {
+        if let Some(pm) = &self.phone_manager {
+            pm.clone()
+        } else {
+            Arc::new(crate::phone::PhoneManager::new(None))
+        }
+    }
     pub fn get_worktree_manager(&self) -> Option<Arc<oblivion_core::WorktreeManager>> {
         if let Some(wm) = &self.worktree_manager {
             return Some(wm.clone());
@@ -229,10 +238,17 @@ impl WebState {
         let given = headers
             .get("x-oblivion-token")
             .or_else(|| headers.get("x-jarvis-token"))
+            .or_else(|| headers.get("x-oblivion-phone-token"))
             .and_then(|v| v.to_str().ok())
             .or(query.get("t").map(String::as_str))
             .unwrap_or("");
-        constant_time_eq(given.as_bytes(), self.token.as_bytes())
+        if constant_time_eq(given.as_bytes(), self.token.as_bytes()) {
+            return true;
+        }
+        if let Some(pm) = &self.phone_manager {
+            return pm.validate_token(given);
+        }
+        false
     }
 }
 
@@ -497,6 +513,8 @@ pub fn router(state: WebState) -> Router {
         // Page and static assets
         .route("/", get(page))
         .route("/classic", get(classic_page))
+        .route("/phone", get(phone_page))
+        .route("/mobile", get(phone_page))
         .route("/static/{*path}", get(static_file))
         // Live stream and controls
         .route("/events", get(events))
@@ -883,11 +901,52 @@ pub fn router(state: WebState) -> Router {
         .route("/api/oblivion/evals/failed", get(list_failed_runs_handler))
         .route("/api/evals/saved", get(list_saved_evals_handler))
         .route("/api/oblivion/evals/saved", get(list_saved_evals_handler))
+        // Phone web app & pairing (Month 10)
+        .route("/api/phone/qr", get(phone_qr_handler))
+        .route("/api/oblivion/phone/qr", get(phone_qr_handler))
+        .route("/api/phone/pair", post(phone_pair_handler))
+        .route("/api/oblivion/phone/pair", post(phone_pair_handler))
+        .route("/api/phone/status", get(phone_status_handler))
+        .route("/api/oblivion/phone/status", get(phone_status_handler))
+        .route("/api/phone/unpair", post(phone_unpair_handler))
+        .route("/api/oblivion/phone/unpair", post(phone_unpair_handler))
+        // Trace viewer & step-by-step replay (Month 10)
+        .route("/api/traces", get(list_traces_handler))
+        .route("/api/oblivion/traces", get(list_traces_handler))
+        .route("/api/traces/{id}", get(get_trace_run_handler))
+        .route("/api/oblivion/traces/{id}", get(get_trace_run_handler))
+        .route(
+            "/api/traces/{id}/step/{step_idx}",
+            get(get_trace_step_handler),
+        )
+        .route(
+            "/api/oblivion/traces/{id}/step/{step_idx}",
+            get(get_trace_step_handler),
+        )
+        .route("/api/traces/{id}/replay", get(replay_trace_sse_handler))
+        .route(
+            "/api/oblivion/traces/{id}/replay",
+            get(replay_trace_sse_handler),
+        )
         .with_state(state)
 }
 
+static CACHED_DESKTOP_PAGE: std::sync::OnceLock<(Arc<str>, String)> = std::sync::OnceLock::new();
+
 async fn page(State(st): State<WebState>) -> Response {
-    let html = DESKTOP_PAGE.replace("{{ jarvis_token }}", &st.token);
+    let html = {
+        let (cached_tok, cached_html) = CACHED_DESKTOP_PAGE.get_or_init(|| {
+            (
+                st.token.clone(),
+                DESKTOP_PAGE.replace("{{ jarvis_token }}", &st.token),
+            )
+        });
+        if cached_tok == &st.token {
+            cached_html.clone()
+        } else {
+            DESKTOP_PAGE.replace("{{ jarvis_token }}", &st.token)
+        }
+    };
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -3989,6 +4048,291 @@ async fn list_saved_evals_handler(
     }
 }
 
+// =========================================================================
+// Phone Web App & QR Pairing Handlers (Month 10)
+// =========================================================================
+
+async fn phone_page() -> Html<&'static str> {
+    Html(PHONE_PAGE)
+}
+
+async fn phone_qr_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !st.authorized(&headers, &q_map) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    }
+
+    let mgr = st.get_phone_manager();
+    let ip = crate::phone::PhoneManager::local_ip();
+    let port = 7878;
+    let base_url = format!("http://{ip}:{port}");
+
+    match mgr.create_pairing(&base_url) {
+        Ok((session, url, svg, term)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "code": session.code,
+                "url": url,
+                "svg": svg,
+                "terminal_qr": term,
+                "expires_at": session.expires_at.to_rfc3339(),
+                "local_ip": ip,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PhonePairRequest {
+    code: String,
+    #[serde(default)]
+    device_name: String,
+}
+
+async fn phone_pair_handler(
+    State(st): State<WebState>,
+    Json(body): Json<PhonePairRequest>,
+) -> impl IntoResponse {
+    let mgr = st.get_phone_manager();
+    match mgr.pair_device(&body.code, &body.device_name) {
+        Ok(device) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "success": true,
+                "token": device.token,
+                "device_id": device.id,
+                "name": device.name,
+            })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "success": false,
+                "error": err,
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn phone_status_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !st.authorized(&headers, &q_map) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    }
+
+    let mgr = st.get_phone_manager();
+    let ip = crate::phone::PhoneManager::local_ip();
+    let base_url = format!("http://{ip}:7878");
+    let status = mgr.status(&base_url);
+    (StatusCode::OK, Json(serde_json::to_value(status).unwrap())).into_response()
+}
+
+#[derive(Deserialize)]
+struct PhoneUnpairRequest {
+    #[serde(default)]
+    device_id: Option<String>,
+}
+
+async fn phone_unpair_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+    Json(body): Json<PhoneUnpairRequest>,
+) -> impl IntoResponse {
+    if !st.authorized(&headers, &q_map) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    }
+
+    let mgr = st.get_phone_manager();
+    if let Some(dev_id) = body.device_id {
+        let removed = mgr.unpair_device(&dev_id);
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "success": removed })),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "device_id is required" })),
+        )
+            .into_response()
+    }
+}
+
+// =========================================================================
+// Trace Viewer & Step-by-Step Replay Handlers (Month 10)
+// =========================================================================
+
+async fn list_traces_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<crate::trace::TraceSummary>>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let limit: usize = q_map
+        .get("limit")
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(25);
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    match crate::trace::list_trace_summaries(&traces_dir, limit) {
+        Ok(summaries) => Ok(Json(summaries)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn get_trace_run_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<crate::trace::TraceRun>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    match crate::trace::load_trace_run(&traces_dir, &id) {
+        Ok(run) => Ok(Json(run)),
+        Err(e) => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn get_trace_step_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Path((id, step_idx)): Path<(String, usize)>,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<crate::trace::TraceStep>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    let run = match crate::trace::load_trace_run(&traces_dir, &id) {
+        Ok(r) => r,
+        Err(e) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": e.to_string()})),
+            ))
+        }
+    };
+    if let Some(step) = run.steps.into_iter().find(|s| s.index == step_idx) {
+        Ok(Json(step))
+    } else {
+        Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": format!("Step {step_idx} not found")})),
+        ))
+    }
+}
+
+async fn replay_trace_sse_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Sse<impl Stream<Item = std::result::Result<Event, std::convert::Infallible>>>, StatusCode>
+{
+    if !st.authorized(&headers, &q_map) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let delay_ms = q_map
+        .get("delay_ms")
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(100u64)
+        .clamp(10, 2000);
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    let run = match crate::trace::load_trace_run(&traces_dir, &id) {
+        Ok(r) => r,
+        Err(_) => return Err(StatusCode::NOT_FOUND),
+    };
+
+    let steps = run.steps;
+    let total = steps.len();
+    let run_id = run.run_id;
+    let outcome = run.outcome;
+
+    let stream = stream::unfold((steps.into_iter(), 0usize), move |(mut iter, cur_idx)| {
+        let r_id = run_id.clone();
+        let out = outcome.clone();
+        async move {
+            if cur_idx > 0 {
+                tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
+            }
+            if let Some(step) = iter.next() {
+                let payload = serde_json::json!({
+                    "type": "step",
+                    "step": step,
+                    "current": cur_idx + 1,
+                    "total": total,
+                });
+                let ev = Event::default().event("step").data(payload.to_string());
+                Some((Ok(ev), (iter, cur_idx + 1)))
+            } else if cur_idx == total {
+                let payload = serde_json::json!({
+                    "type": "done",
+                    "run_id": r_id,
+                    "outcome": out,
+                    "total_steps": total,
+                });
+                let ev = Event::default().event("done").data(payload.to_string());
+                Some((Ok(ev), (iter, cur_idx + 1)))
+            } else {
+                None
+            }
+        }
+    });
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
 /// Bind 127.0.0.1:port, or any free port if that one is taken.
 pub async fn bind(port: u16) -> std::io::Result<(tokio::net::TcpListener, SocketAddr)> {
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
@@ -4105,6 +4449,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
         tokio::spawn(pump(events, bus));
         tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
@@ -4355,6 +4700,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
         tokio::spawn(pump(events, bus));
         tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
@@ -4447,6 +4793,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
         tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
         let base = format!("http://{addr}");
@@ -4573,6 +4920,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -4727,6 +5075,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -4801,6 +5150,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -4916,6 +5266,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5042,6 +5393,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5143,6 +5495,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5247,6 +5600,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5372,6 +5726,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5499,6 +5854,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5784,6 +6140,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: Some(runner),
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5975,6 +6332,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -6168,6 +6526,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -6307,6 +6666,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -6532,6 +6892,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: Some(wm.clone()),
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -6731,6 +7092,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -6823,8 +7185,11 @@ mod live {
         assert_eq!(removed.status, "available");
     }
 
+    use crate::trace::TEST_ENV_LOCK;
+
     #[tokio::test]
     async fn web_evals_api_endpoints() {
+        let _env_guard = TEST_ENV_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let token = "test-token-evals";
         let (url, _seen) = crate::testkit::fake_server(vec![]).await;
@@ -6889,6 +7254,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -6950,6 +7316,252 @@ mod live {
 
         // Clean up env vars
         std::env::remove_var("OBLIVION_EVALS_DIR");
+        std::env::remove_var("OBLIVION_TRACES_DIR");
+    }
+
+    #[tokio::test]
+    async fn test_phone_web_api_and_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(oblivion_store::Store::in_memory().unwrap());
+        let (url, _seen) = crate::testkit::fake_server(vec![]).await;
+        let (_worker, controls, _events) = crate::testkit::worker(&url, dir.path());
+        let bus = Arc::new(Bus::default());
+        let token = "desktop-secret-token";
+        let routing = Arc::new(std::sync::RwLock::new(
+            oblivion_core::config::RoutingSettings::default(),
+        ));
+        let phone_store = dir.path().join("paired_phones.json");
+        let phone_mgr = Arc::new(crate::phone::PhoneManager::new(Some(phone_store)));
+
+        let state = WebState {
+            token: token.into(),
+            controls,
+            bus,
+            store: store.clone(),
+            ollama: None,
+            routing,
+            config_path: Some(dir.path().join("oblivion.toml")),
+            voice_transcriber: None,
+            voice_synthesizer: None,
+            wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scheduler: None,
+            worktree_manager: None,
+            phone_manager: Some(phone_mgr.clone()),
+        };
+
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", addr);
+
+        // 1. GET /phone serves phone HTML
+        let page_res = client.get(format!("{base}/phone")).send().await.unwrap();
+        assert_eq!(page_res.status(), StatusCode::OK);
+        let page_text = page_res.text().await.unwrap();
+        assert!(
+            page_text.contains("Jarvis Phone Link") || page_text.contains("Pair Mobile Device")
+        );
+
+        // 2. Unauthorized QR request check
+        let unauth = client
+            .get(format!("{base}/api/phone/qr"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Authorized request for QR code
+        let qr_res = client
+            .get(format!("{base}/api/phone/qr"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(qr_res.status(), StatusCode::OK);
+        let qr_data: serde_json::Value = qr_res.json().await.unwrap();
+        let code = qr_data["code"].as_str().unwrap();
+        assert_eq!(code.len(), 8);
+        assert!(qr_data["svg"].as_str().unwrap().contains("<svg"));
+        assert!(qr_data["url"].as_str().unwrap().contains(code));
+
+        // 4. Pair device from phone
+        let pair_res = client
+            .post(format!("{base}/api/phone/pair"))
+            .json(&serde_json::json!({
+                "code": code,
+                "device_name": "Test iPhone 16 Pro"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pair_res.status(), StatusCode::OK);
+        let pair_data: serde_json::Value = pair_res.json().await.unwrap();
+        assert_eq!(pair_data["success"], true);
+        let phone_token = pair_data["token"].as_str().unwrap();
+        let dev_id = pair_data["device_id"].as_str().unwrap();
+        assert!(!phone_token.is_empty());
+        assert!(dev_id.starts_with("phone-"));
+
+        // 5. Phone client accesses status using its phone_token
+        let status_res = client
+            .get(format!("{base}/api/phone/status"))
+            .header("x-oblivion-token", phone_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(status_res.status(), StatusCode::OK);
+        let st_data: serde_json::Value = status_res.json().await.unwrap();
+        assert_eq!(st_data["paired_devices_count"], 1);
+
+        // 6. Phone client can access approvals API with phone token
+        let appr_res = client
+            .get(format!("{base}/api/approvals"))
+            .header("x-oblivion-token", phone_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(appr_res.status(), StatusCode::OK);
+
+        // 7. Unpair device
+        let unpair_res = client
+            .post(format!("{base}/api/phone/unpair"))
+            .header("x-oblivion-token", token)
+            .json(&serde_json::json!({ "device_id": dev_id }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unpair_res.status(), StatusCode::OK);
+
+        // 8. Revoked token fails authentication
+        let fail_res = client
+            .get(format!("{base}/api/phone/status"))
+            .header("x-oblivion-token", phone_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fail_res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_trace_viewer_api_and_replay() {
+        let _env_guard = TEST_ENV_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let traces_dir = dir.path().join("traces");
+        std::fs::create_dir_all(&traces_dir).unwrap();
+        std::env::set_var("OBLIVION_TRACES_DIR", &traces_dir);
+
+        let tracer =
+            crate::trace::Tracer::start(&traces_dir, "Test Trace Replay Flow", dir.path()).unwrap();
+        let run_id = tracer.run_id.clone();
+        tracer.record_model("groq/llama-3.3-70b");
+        tracer.record_tool_start("read_file", "Read Cargo.toml", "Cargo.toml");
+        tracer.record_tool_end("read_file", "[workspace]", false);
+        tracer.finish(2, 1, 120, 60, "done", None);
+
+        let store = Arc::new(oblivion_store::Store::in_memory().unwrap());
+        let (url, _seen) = crate::testkit::fake_server(vec![]).await;
+        let (_worker, controls, _events) = crate::testkit::worker(&url, dir.path());
+        let bus = Arc::new(Bus::default());
+        let token = "desktop-secret-token";
+        let routing = Arc::new(std::sync::RwLock::new(
+            oblivion_core::config::RoutingSettings::default(),
+        ));
+
+        let state = WebState {
+            token: token.into(),
+            controls,
+            bus,
+            store: store.clone(),
+            ollama: None,
+            routing,
+            config_path: Some(dir.path().join("oblivion.toml")),
+            voice_transcriber: None,
+            voice_synthesizer: None,
+            wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scheduler: None,
+            worktree_manager: None,
+            phone_manager: None,
+        };
+
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", addr);
+
+        // 1. Unauthorized request
+        let unauth = client
+            .get(format!("{base}/api/traces"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Authorized list traces
+        let list_res = client
+            .get(format!("{base}/api/traces?limit=10"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let summaries: Vec<crate::trace::TraceSummary> = list_res.json().await.unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].run_id, run_id);
+        assert_eq!(summaries[0].prompt, "Test Trace Replay Flow");
+        assert_eq!(summaries[0].outcome, "done");
+
+        // 3. Authorized get full trace run
+        let run_res = client
+            .get(format!("{base}/api/traces/{run_id}"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(run_res.status(), StatusCode::OK);
+        let run: crate::trace::TraceRun = run_res.json().await.unwrap();
+        assert_eq!(run.run_id, run_id);
+        assert_eq!(run.total_steps, 4); // start, model, tool, turn_end
+        assert_eq!(run.steps[0].step_type, "start");
+        assert_eq!(run.steps[1].step_type, "model");
+        assert_eq!(run.steps[2].step_type, "tool");
+        assert_eq!(run.steps[3].step_type, "turn_end");
+
+        // 4. Authorized get specific step
+        let step_res = client
+            .get(format!("{base}/api/traces/{run_id}/step/2"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(step_res.status(), StatusCode::OK);
+        let step: crate::trace::TraceStep = step_res.json().await.unwrap();
+        assert_eq!(step.index, 2);
+        assert_eq!(step.step_type, "tool");
+        assert_eq!(step.tool_name.as_deref(), Some("read_file"));
+
+        // 5. SSE replay stream
+        let sse_res = client
+            .get(format!("{base}/api/traces/{run_id}/replay?delay_ms=10"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sse_res.status(), StatusCode::OK);
+        let sse_text = sse_res.text().await.unwrap();
+        assert!(sse_text.contains("event: step"));
+        assert!(sse_text.contains("event: done"));
+        assert!(sse_text.contains(&run_id));
+
         std::env::remove_var("OBLIVION_TRACES_DIR");
     }
 }

@@ -1,0 +1,1 @@
+In reporter.py, implement compute_weekly_summary(runs_data: list[dict]) -> dict returning {'total_runs': int, 'overall_pass_rate': float, 'best_model': str, 'models': dict[str, float]}. Run pytest.

@@ -1,0 +1,1 @@
+In eval_saver.py, implement convert_failed_trace_to_eval(trace_data: dict, out_dir: pathlib.Path) that creates out_dir with prompt.txt containing trace_data['prompt'], workspace/ containing initial files, and hidden/test_hidden.py asserting test_success passes. Run pytest.

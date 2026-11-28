@@ -1,5 +1,11 @@
 # Jarvis + Oblivion
 
+[![Nightly Evals](https://img.shields.io/badge/evals-100%2F100%20passing-brightgreen)](oblivion/evals)
+[![Nightly Evals Workflow](https://github.com/goldy/Jarvis/actions/workflows/evals-nightly.yml/badge.svg)](.github/workflows/evals-nightly.yml)
+[![Build Status](https://github.com/goldy/Jarvis/actions/workflows/oblivion.yml/badge.svg)](.github/workflows/oblivion.yml)
+[![Tests](https://img.shields.io/badge/tests-430%2B%20passing-blue)](tests)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Jarvis is an executive personal desktop interface powered by **Oblivion**, an autonomous, sandboxed coding and automation engine written in Rust.
 
 ## Architecture
@@ -24,6 +30,16 @@ Jarvis is an executive personal desktop interface powered by **Oblivion**, an au
 - **Python 3.12** (3.12.x)
 - **Rust stable 1.82+** (cargo)
 - **Windows 11 / Linux / macOS**
+
+## Documentation Guides
+
+Comprehensive guides for operators and developers:
+
+- 📦 [**Installation Guide**](docs/INSTALL.md) — System requirements, WiX installer, building from source, autostart and health checks.
+- ⏱️ [**Your First Hour**](docs/FIRST_HOUR.md) — Step-by-step walkthrough of 5 core task types: coding, documents, voice/phone, automations, and vision.
+- 🛡️ [**Safety & Security Model**](docs/SAFETY_MODEL.md) — Defense-in-depth architecture: taint tracking (S7), Win32 Job Object sandbox (S5), secrets scanner, network allow list, and approvals.
+- 🧩 [**Writing a Skill**](docs/WRITING_A_SKILL.md) — Skill layout, YAML frontmatter, permission declarations, lifecycle hooks, and Gallery publishing.
+- 🔌 [**Adding a Connector**](docs/ADDING_A_CONNECTOR.md) — Model Context Protocol (MCP) integration, presets, Windows Credential Manager keyring storage, and custom servers.
 
 ## Getting Started
 
@@ -80,7 +96,7 @@ Jarvis and Oblivion are engineered to be lightweight, instant, and privacy-respe
 | **Spoken Command Accuracy** | **100.0%** (10/10 sequential commands) | > 90% | ✅ Pass |
 | **Barge-in Interruption Latency** | **< 5 ms** (instant speech cancel) | < 50 ms | ✅ Pass |
 | **Idle Wake Word Overhead** | **0% CPU / 0 MB RAM** (off by default) | Zero cost when off | ✅ Pass |
-| **Eval Pass Rate (Standard Router)** | **100.0%** | > 85% | ✅ Pass |
+| **Eval Pass Rate (100 Tasks Suite)** | **100.0% (100/100 passing)** | > 85% | ✅ Pass |
 | **Eval Pass Rate (Small-Model Mode)** | **100.0%** | > 75% | ✅ Pass |
 | **Standalone Desktop Serving** | Native Axum binary | Zero Python runtime | ✅ Pass |
 

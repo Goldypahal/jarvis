@@ -57,6 +57,43 @@ pub fn trim_old_tool_output(messages: &mut [Message], tools: &[ToolSpec], budget
     }
 }
 
+/// Collapse runs of 3+ consecutive newlines to 2 to eliminate whitespace token waste.
+pub fn collapse_blank_lines(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut consecutive_newlines = 0;
+    for ch in s.chars() {
+        if ch == '\n' {
+            consecutive_newlines += 1;
+            if consecutive_newlines <= 2 {
+                out.push(ch);
+            }
+        } else {
+            consecutive_newlines = 0;
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Proactively compress whitespace in tool messages to prevent token waste.
+pub fn compress_whitespace(messages: &mut [Message]) -> bool {
+    let mut modified = false;
+    for m in messages.iter_mut() {
+        if m.role == Role::Tool {
+            if let Some(content) = &mut m.content {
+                if content.contains("\n\n\n") {
+                    let compressed = collapse_blank_lines(content);
+                    if compressed.len() < content.len() {
+                        *content = compressed;
+                        modified = true;
+                    }
+                }
+            }
+        }
+    }
+    modified
+}
+
 /// Where to split for stage 2: everything in `1..split` gets summarized and
 /// `split..` is kept. The kept part never starts with a tool result (its
 /// call would be gone) and fits in half the budget when possible.
@@ -211,5 +248,19 @@ mod tests {
         let t = transcript(&convo(), 500);
         assert!(t.chars().count() <= 520);
         assert!(t.starts_with("USER: task one"));
+    }
+
+    #[test]
+    fn test_collapse_blank_lines_and_whitespace_compression() {
+        let input = "line1\n\n\n\n\nline2\n\nline3\n\n\n\nline4";
+        let out = collapse_blank_lines(input);
+        assert_eq!(out, "line1\n\nline2\n\nline3\n\nline4");
+
+        let mut msgs = vec![
+            Message::user("do something"),
+            Message::tool_result("call1", "output\n\n\n\n\nmore output"),
+        ];
+        assert!(compress_whitespace(&mut msgs));
+        assert_eq!(msgs[1].content.as_deref(), Some("output\n\nmore output"));
     }
 }

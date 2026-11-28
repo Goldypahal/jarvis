@@ -1,0 +1,1 @@
+In pipeline.py, implement process_user_metrics(csv_text: str) -> dict. It parses CSV lines (id, name, active, balance), filters for active == 'true', and returns {'active_count': int, 'total_balance': float, 'top_user': str (name with highest balance)}. Run pytest.

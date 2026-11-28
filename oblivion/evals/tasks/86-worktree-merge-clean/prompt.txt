@@ -1,0 +1,1 @@
+In merge_check.py, implement can_clean_merge(base_files, worktree_a_files, worktree_b_files) where each argument is a dict of filename -> sha256_hash. Return True if the worktrees touched disjoint files or same edits, False if both modified the same file differently. Run pytest.

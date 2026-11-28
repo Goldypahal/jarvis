@@ -1,0 +1,1 @@
+In trace_inspector.py, implement format_step_inspector(step: dict) -> dict returning {'title': str, 'badge_kind': str, 'details_json': str, 'has_diff': bool}. Run pytest.

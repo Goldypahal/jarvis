@@ -1,0 +1,1 @@
+In approvals.py, implement queue_approval(task_id, tool_name, summary, risk) to append pending approval requests to approvals.json with a generated unique id, status 'pending', and created_at timestamp. Forbidden risk actions ('forbidden') should raise PermissionError. Run pytest.

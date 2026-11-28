@@ -31,6 +31,8 @@
         connectors: "connectorsModal",
         review: "reviewModal",
         evals: "evalReportModal",
+        phone: "phonePairModal",
+        traces: "traceViewerModal",
     };
 
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -107,7 +109,7 @@
                 bounce(b);
             }, true);
         });
-        const watched = ["memoryModal", "sessionsModal", "modelsModal", "filesModal", "splitModal", "ob-panel", "schedulesModal", "approvalsModal", "connectorsModal", "reviewModal", "galleryModal", "evalReportModal"]
+        const watched = ["memoryModal", "sessionsModal", "modelsModal", "filesModal", "splitModal", "ob-panel", "schedulesModal", "approvalsModal", "connectorsModal", "reviewModal", "galleryModal", "evalReportModal", "phonePairModal"]
             .map($)
             .filter(Boolean);
         const obs = new MutationObserver(refreshDots);

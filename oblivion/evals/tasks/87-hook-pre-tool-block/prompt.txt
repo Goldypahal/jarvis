@@ -1,0 +1,1 @@
+In hooks.py, implement run_pre_tool_hook(hook_command, tool_name, tool_args). If the hook command returns exit code 0, return {'allowed': True}. If non-zero, return {'allowed': False, 'reason': error_output}. Run pytest.

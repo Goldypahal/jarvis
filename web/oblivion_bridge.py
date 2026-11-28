@@ -1351,6 +1351,76 @@ def register(app, bridge=None, allowed_port=None, token=None):
         code, text, ct = b.request("GET", "/api/evals/saved")
         return Response(text, status=code, mimetype=ct)
 
+    # ---------- phone web app & pairing (Month 10) ----------
+
+    @app.route("/phone", methods=["GET"])
+    @app.route("/mobile", methods=["GET"])
+    def oblivion_phone_page():
+        b = get_bridge()
+        code, text, ct = b.request("GET", "/phone")
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/phone/qr", methods=["GET"])
+    @app.route("/api/phone/qr", methods=["GET"])
+    def oblivion_phone_qr():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("GET", "/api/phone/qr")
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/phone/pair", methods=["POST"])
+    @app.route("/api/phone/pair", methods=["POST"])
+    def oblivion_phone_pair():
+        b = get_bridge()
+        body = request.get_data() or b"{}"
+        code, text, ct = b.request("POST", "/api/phone/pair", data=body, content_type=request.content_type or "application/json")
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/phone/status", methods=["GET"])
+    @app.route("/api/phone/status", methods=["GET"])
+    def oblivion_phone_status():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("GET", "/api/phone/status")
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/phone/unpair", methods=["POST"])
+    @app.route("/api/phone/unpair", methods=["POST"])
+    def oblivion_phone_unpair():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        body = request.get_data() or b"{}"
+        code, text, ct = b.request("POST", "/api/phone/unpair", data=body, content_type=request.content_type or "application/json")
+        return Response(text, status=code, mimetype=ct)
+
+    # ---------- traces & replay (Month 10) ----------
+
+    @app.route("/api/oblivion/traces", methods=["GET"])
+    @app.route("/api/traces", methods=["GET"])
+    def oblivion_traces_list():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("GET", "/api/traces", params=request.args)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/traces/<path:trace_id>", methods=["GET"])
+    @app.route("/api/traces/<path:trace_id>", methods=["GET"])
+    def oblivion_traces_detail(trace_id):
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("GET", f"/api/traces/{trace_id}", params=request.args)
+        return Response(text, status=code, mimetype=ct)
+
     return bridge
 
 
