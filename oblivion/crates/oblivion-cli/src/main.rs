@@ -4,6 +4,8 @@ mod app;
 pub mod autostart;
 mod commands;
 pub mod connectors;
+pub mod eval_loop;
+pub mod gallery;
 mod keys;
 pub mod schedule_runner;
 pub mod screen;
@@ -153,6 +155,14 @@ struct Cli {
     /// Print a run's trace log (JSON lines) by run id, then exit. Use "list" to show traces.
     #[arg(long, value_name = "ID")]
     trace: Option<String>,
+
+    /// Save a failed or undone run as an eval case by run id, then exit.
+    #[arg(long, value_name = "RUN_ID")]
+    save_eval: Option<String>,
+
+    /// Print the weekly pass-rate and quality report across models and skills, then exit.
+    #[arg(long)]
+    eval_report: bool,
 }
 
 mod style {
@@ -411,6 +421,28 @@ async fn run() -> Result<()> {
 
     if let Some(id) = &cli.trace {
         return trace::print_trace(&traces_dir, id);
+    }
+
+    let cwd_buf = cli.cwd.clone().or_else(|| std::env::current_dir().ok());
+    if let Some(id) = &cli.save_eval {
+        let evals_dir = eval_loop::resolve_evals_dir(cwd_buf.as_deref(), &home);
+        let tasks_dir = evals_dir.join("tasks");
+        let case = eval_loop::save_run_as_eval(&traces_dir, &tasks_dir, id, None, None)?;
+        println!(
+            "{GREEN}✓ Saved run '{id}' as eval case:{RESET} {}",
+            case.task_id
+        );
+        println!("  Folder: {}", case.task_dir);
+        println!("  Skill:  {}", case.skill);
+        println!("  Model:  {}", case.model);
+        return Ok(());
+    }
+
+    if cli.eval_report {
+        let evals_dir = eval_loop::resolve_evals_dir(cwd_buf.as_deref(), &home);
+        let report = eval_loop::generate_weekly_report(&evals_dir, &traces_dir, 7)?;
+        print!("{}", report.format_text());
+        return Ok(());
     }
 
     if cli.init {
@@ -800,6 +832,10 @@ async fn run() -> Result<()> {
         prefer: cfg.routing.subagent.clone(),
     });
     agent.set_rules(rules);
+    agent.set_hook_runner(oblivion_core::HookRunner::new(cfg.hooks.clone()));
+    if let Ok(wm) = oblivion_core::WorktreeManager::new(&root) {
+        agent.set_worktree_manager(Arc::new(wm));
+    }
     if let Some(id) = &cli.resume {
         agent.resume(store.load_session(id)?);
         println!(
@@ -909,6 +945,7 @@ async fn run() -> Result<()> {
                     ag.summary_prefer = cfg_clone.routing.summary.clone();
                     ag.offline = cfg_clone.routing.offline || cli_offline;
                     ag.routing_rules = cfg_clone.routing.rules.clone();
+                    ag.set_hook_runner(oblivion_core::HookRunner::new(cfg_clone.hooks.clone()));
                     Ok(ag)
                 });
             Arc::new(crate::schedule_runner::ScheduleRunner::new(
@@ -1181,6 +1218,7 @@ async fn run_web(
     if opts.offline {
         routing_cfg.offline = true;
     }
+    let worktree_manager = worker.agent.worktree_manager();
     let state = web::WebState {
         token: token.into(),
         controls: controls.clone(),
@@ -1193,6 +1231,7 @@ async fn run_web(
         voice_synthesizer: None,
         wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         scheduler,
+        worktree_manager,
     };
     tokio::spawn(web::pump(events, bus));
     tokio::spawn(async move {

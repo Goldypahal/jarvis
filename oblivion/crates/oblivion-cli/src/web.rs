@@ -125,9 +125,21 @@ pub struct WebState {
     pub voice_synthesizer: Option<Arc<dyn oblivion_core::VoiceSynthesizer>>,
     pub wake_word_enabled: Arc<std::sync::atomic::AtomicBool>,
     pub scheduler: Option<Arc<crate::schedule_runner::ScheduleRunner>>,
+    pub worktree_manager: Option<Arc<oblivion_core::WorktreeManager>>,
 }
 
 impl WebState {
+    pub fn get_worktree_manager(&self) -> Option<Arc<oblivion_core::WorktreeManager>> {
+        if let Some(wm) = &self.worktree_manager {
+            return Some(wm.clone());
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            if let Ok(wm) = oblivion_core::WorktreeManager::new(&cwd) {
+                return Some(Arc::new(wm));
+            }
+        }
+        None
+    }
     pub fn config_file_path(&self) -> PathBuf {
         self.config_path
             .clone()
@@ -803,6 +815,74 @@ pub fn router(state: WebState) -> Router {
         )
         .route("/api/files/open", post(open_file_handler))
         .route("/api/oblivion/files/open", post(open_file_handler))
+        // Worktree Sub-agents & Review Screen (Month 9)
+        .route(
+            "/api/worktrees",
+            get(list_worktrees_handler).post(spawn_worktree_handler),
+        )
+        .route(
+            "/api/oblivion/worktrees",
+            get(list_worktrees_handler).post(spawn_worktree_handler),
+        )
+        .route("/api/worktrees/{id}/diff", get(get_worktree_diff_handler))
+        .route(
+            "/api/oblivion/worktrees/{id}/diff",
+            get(get_worktree_diff_handler),
+        )
+        .route("/api/worktrees/{id}/merge", post(merge_worktree_handler))
+        .route(
+            "/api/oblivion/worktrees/{id}/merge",
+            post(merge_worktree_handler),
+        )
+        .route("/api/worktrees/{id}/reject", post(reject_worktree_handler))
+        .route(
+            "/api/oblivion/worktrees/{id}/reject",
+            post(reject_worktree_handler),
+        )
+        // Skill & Connector Gallery (Month 9)
+        .route("/api/gallery", get(list_gallery_handler))
+        .route("/api/oblivion/gallery", get(list_gallery_handler))
+        .route(
+            "/api/gallery/{id}/permissions",
+            get(get_gallery_permissions_handler),
+        )
+        .route(
+            "/api/oblivion/gallery/{id}/permissions",
+            get(get_gallery_permissions_handler),
+        )
+        .route(
+            "/api/gallery/{id}/install",
+            post(install_gallery_item_handler),
+        )
+        .route(
+            "/api/oblivion/gallery/{id}/install",
+            post(install_gallery_item_handler),
+        )
+        .route(
+            "/api/gallery/{id}/update",
+            post(update_gallery_item_handler),
+        )
+        .route(
+            "/api/oblivion/gallery/{id}/update",
+            post(update_gallery_item_handler),
+        )
+        .route(
+            "/api/gallery/{id}/remove",
+            post(remove_gallery_item_handler),
+        )
+        .route(
+            "/api/oblivion/gallery/{id}/remove",
+            post(remove_gallery_item_handler),
+        )
+        // Self-improvement loop: Save failed run as eval & weekly pass-rate report (Month 9)
+        .route("/api/evals/save", post(save_eval_handler))
+        .route("/api/oblivion/evals/save", post(save_eval_handler))
+        .route("/api/evals/report", get(get_eval_report_handler))
+        .route("/api/oblivion/evals/report", get(get_eval_report_handler))
+        .route("/api/evals/failed", get(list_failed_runs_handler))
+        .route("/api/oblivion/evals/failed", get(list_failed_runs_handler))
+        .route("/api/evals/saved", get(list_saved_evals_handler))
+        .route("/api/oblivion/evals/saved", get(list_saved_evals_handler))
         .with_state(state)
 }
 
@@ -3521,6 +3601,394 @@ async fn open_file_handler(
     }
 }
 
+#[derive(Deserialize)]
+struct SpawnWorktreeBody {
+    task_name: String,
+    prompt: String,
+}
+
+async fn list_worktrees_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<oblivion_core::WorktreeInfo>>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let Some(wm) = st.get_worktree_manager() else {
+        return Ok(Json(Vec::new()));
+    };
+    Ok(Json(wm.list_worktrees()))
+}
+
+async fn get_worktree_diff_handler(
+    State(st): State<WebState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !st.authorized(&headers, &q) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let Some(wm) = st.get_worktree_manager() else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    match wm.get_diff(&id) {
+        Ok(diff) => Ok(Json(serde_json::json!({ "id": id, "diff": diff }))),
+        Err(e) => Ok(Json(
+            serde_json::json!({ "id": id, "error": e.to_string() }),
+        )),
+    }
+}
+
+async fn merge_worktree_handler(
+    State(st): State<WebState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let Some(wm) = st.get_worktree_manager() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "worktree manager not available"})),
+        ));
+    };
+    match wm.merge_worktree(&id) {
+        Ok(()) => Ok(Json(
+            serde_json::json!({ "id": id, "status": "merged", "success": true }),
+        )),
+        Err(e) => Err((
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "id": id, "error": e.to_string(), "success": false })),
+        )),
+    }
+}
+
+async fn reject_worktree_handler(
+    State(st): State<WebState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let Some(wm) = st.get_worktree_manager() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "worktree manager not available"})),
+        ));
+    };
+    match wm.reject_worktree(&id) {
+        Ok(()) => Ok(Json(
+            serde_json::json!({ "id": id, "status": "rejected", "success": true }),
+        )),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "id": id, "error": e.to_string(), "success": false })),
+        )),
+    }
+}
+
+async fn spawn_worktree_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<SpawnWorktreeBody>,
+) -> Result<Json<oblivion_core::WorktreeInfo>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let Some(wm) = st.get_worktree_manager() else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "workspace is not a git repository"})),
+        ));
+    };
+    match wm.create_worktree(&body.task_name) {
+        Ok(info) => {
+            let prompt = format!(
+                "Implement task in worktree {} on branch {}: {}",
+                info.id, info.branch, body.prompt
+            );
+            st.controls.send(prompt);
+            Ok(Json(info))
+        }
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn list_gallery_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<crate::gallery::GalleryItem>>, StatusCode> {
+    if !st.authorized(&headers, &q_map) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let config_path = st.config_file_path();
+    let config = if config_path.exists() {
+        oblivion_core::config::Config::load(&config_path).unwrap_or_default()
+    } else {
+        oblivion_core::config::Config::default()
+    };
+    let home = oblivion_core::config::home_dir();
+    let mut items = crate::gallery::list_gallery_items(&home, &config);
+
+    if let Some(t) = q_map.get("type") {
+        items.retain(|i| i.item_type.eq_ignore_ascii_case(t));
+    }
+    if let Some(s) = q_map.get("status") {
+        items.retain(|i| i.status.eq_ignore_ascii_case(s));
+    }
+    if let Some(q) = q_map.get("q") {
+        let q_lower = q.to_lowercase();
+        items.retain(|i| {
+            i.name.to_lowercase().contains(&q_lower)
+                || i.display_name.to_lowercase().contains(&q_lower)
+                || i.description.to_lowercase().contains(&q_lower)
+                || i.category.to_lowercase().contains(&q_lower)
+        });
+    }
+
+    Ok(Json(items))
+}
+
+async fn get_gallery_permissions_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<crate::gallery::PermissionPreview>>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let config_path = st.config_file_path();
+    let config = if config_path.exists() {
+        oblivion_core::config::Config::load(&config_path).unwrap_or_default()
+    } else {
+        oblivion_core::config::Config::default()
+    };
+    let home = oblivion_core::config::home_dir();
+    match crate::gallery::get_item_permissions(&id, &home, &config) {
+        Ok(perms) => Ok(Json(perms)),
+        Err(e) => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn install_gallery_item_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::gallery::GalleryItem>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let config_path = st.config_file_path();
+    let home = oblivion_core::config::home_dir();
+    match crate::gallery::install_item(&id, &home, &config_path) {
+        Ok(item) => Ok(Json(item)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn update_gallery_item_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::gallery::GalleryItem>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let config_path = st.config_file_path();
+    let home = oblivion_core::config::home_dir();
+    match crate::gallery::update_item(&id, &home, &config_path) {
+        Ok(item) => Ok(Json(item)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn remove_gallery_item_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::gallery::GalleryItem>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let config_path = st.config_file_path();
+    let home = oblivion_core::config::home_dir();
+    match crate::gallery::remove_item(&id, &home, &config_path) {
+        Ok(item) => Ok(Json(item)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+struct SaveEvalBody {
+    run_id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    skill: Option<String>,
+}
+
+async fn save_eval_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+    Json(body): Json<SaveEvalBody>,
+) -> Result<Json<crate::eval_loop::SavedEvalCase>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    let ws = std::env::current_dir().ok();
+    let evals_dir = crate::eval_loop::resolve_evals_dir(ws.as_deref(), &home);
+    let tasks_dir = evals_dir.join("tasks");
+
+    match crate::eval_loop::save_run_as_eval(
+        &traces_dir,
+        &tasks_dir,
+        &body.run_id,
+        body.name.as_deref(),
+        body.skill.as_deref(),
+    ) {
+        Ok(case) => Ok(Json(case)),
+        Err(e) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn get_eval_report_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<crate::eval_loop::WeeklyReport>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let days: u32 = q_map.get("days").and_then(|d| d.parse().ok()).unwrap_or(7);
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    let ws = std::env::current_dir().ok();
+    let evals_dir = crate::eval_loop::resolve_evals_dir(ws.as_deref(), &home);
+
+    match crate::eval_loop::generate_weekly_report(&evals_dir, &traces_dir, days) {
+        Ok(report) => Ok(Json(report)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn list_failed_runs_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<crate::eval_loop::FailedRunSummary>>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let limit: usize = q_map
+        .get("limit")
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(15);
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    let ws = std::env::current_dir().ok();
+    let evals_dir = crate::eval_loop::resolve_evals_dir(ws.as_deref(), &home);
+    let tasks_dir = evals_dir.join("tasks");
+
+    match crate::eval_loop::list_failed_runs(&traces_dir, &tasks_dir, limit) {
+        Ok(runs) => Ok(Json(runs)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn list_saved_evals_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<crate::eval_loop::SavedEvalCase>>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let home = oblivion_core::config::home_dir();
+    let ws = std::env::current_dir().ok();
+    let evals_dir = crate::eval_loop::resolve_evals_dir(ws.as_deref(), &home);
+    let tasks_dir = evals_dir.join("tasks");
+
+    match crate::eval_loop::list_saved_evals(&tasks_dir) {
+        Ok(cases) => Ok(Json(cases)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
 /// Bind 127.0.0.1:port, or any free port if that one is taken.
 pub async fn bind(port: u16) -> std::io::Result<(tokio::net::TcpListener, SocketAddr)> {
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
@@ -3636,6 +4104,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
         tokio::spawn(pump(events, bus));
         tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
@@ -3885,6 +4354,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
         tokio::spawn(pump(events, bus));
         tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
@@ -3976,6 +4446,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
         tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
         let base = format!("http://{addr}");
@@ -4101,6 +4572,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -4254,6 +4726,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let app = router(state);
@@ -4327,6 +4800,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -4441,6 +4915,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -4566,6 +5041,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -4666,6 +5142,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -4769,6 +5246,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -4893,6 +5371,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5019,6 +5498,7 @@ mod live {
             voice_synthesizer: Some(Arc::new(oblivion_core::MockSynthesizer::new("mock-piper"))),
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5303,6 +5783,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: Some(runner),
+            worktree_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5493,6 +5974,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let app = router(state);
@@ -5685,6 +6167,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let app = router(state);
@@ -5823,6 +6306,7 @@ mod live {
             voice_synthesizer: None,
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
+            worktree_manager: None,
         };
 
         let app = router(state);
@@ -5993,5 +6477,479 @@ mod live {
         assert_eq!(res.status(), StatusCode::OK);
         let del_res: serde_json::Value = res.json().await.unwrap();
         assert_eq!(del_res["deleted"], true);
+    }
+
+    fn run_test_git(cwd: &std::path::Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap_or_else(|e| panic!("failed to run git {:?}: {e}", args));
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn web_worktree_review_api_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        run_test_git(&repo_dir, &["init"]);
+        run_test_git(&repo_dir, &["config", "user.name", "Oblivion Test"]);
+        run_test_git(&repo_dir, &["config", "user.email", "test@oblivion.local"]);
+        run_test_git(&repo_dir, &["config", "commit.gpgsign", "false"]);
+
+        std::fs::write(repo_dir.join("auth.py"), "def login():\n    return False\n").unwrap();
+        std::fs::write(repo_dir.join("calc.py"), "def add():\n    return 0\n").unwrap();
+        std::fs::write(repo_dir.join("fmt.py"), "def format():\n    return 'raw'\n").unwrap();
+        run_test_git(&repo_dir, &["add", "."]);
+        run_test_git(&repo_dir, &["commit", "-m", "Initial commit"]);
+
+        let wm = Arc::new(oblivion_core::WorktreeManager::new(&repo_dir).unwrap());
+        let store = Arc::new(oblivion_store::Store::in_memory().unwrap());
+        let (url, _seen) = crate::testkit::fake_server(vec![]).await;
+        let (_worker, controls, _events) = crate::testkit::worker(&url, &repo_dir);
+
+        let bus = Arc::new(Bus::default());
+        let token = "test-token-worktrees-secret-12345";
+        let state = WebState {
+            token: token.into(),
+            controls,
+            bus,
+            store,
+            ollama: None,
+            routing: Arc::new(std::sync::RwLock::new(
+                oblivion_core::config::RoutingSettings::default(),
+            )),
+            config_path: None,
+            voice_transcriber: None,
+            voice_synthesizer: None,
+            wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scheduler: None,
+            worktree_manager: Some(wm.clone()),
+        };
+
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", addr);
+
+        // 1. Unauthorized request check
+        let unauth = client
+            .get(format!("{base}/api/worktrees"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Initial list is empty
+        let res = client
+            .get(format!("{base}/api/worktrees"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let initial_wts: Vec<oblivion_core::WorktreeInfo> = res.json().await.unwrap();
+        assert_eq!(initial_wts.len(), 0);
+
+        // 3. Three subagents fix three different issues in one repo at the same time
+        let wt1 = wm.create_worktree("fix-auth-issue").unwrap();
+        let wt2 = wm.create_worktree("fix-calc-issue").unwrap();
+        let wt3 = wm.create_worktree("fix-fmt-issue").unwrap();
+
+        // Agent 1 fixes auth in wt1
+        std::fs::write(wt1.path.join("auth.py"), "def login():\n    return True\n").unwrap();
+        wm.commit_worktree(&wt1.id, "Fix authentication bug")
+            .unwrap();
+
+        // Agent 2 fixes calc in wt2
+        std::fs::write(wt2.path.join("calc.py"), "def add():\n    return 42\n").unwrap();
+        wm.commit_worktree(&wt2.id, "Fix calculation logic")
+            .unwrap();
+
+        // Agent 3 fixes fmt in wt3
+        std::fs::write(
+            wt3.path.join("fmt.py"),
+            "def format():\n    return 'json'\n",
+        )
+        .unwrap();
+        wm.commit_worktree(&wt3.id, "Fix formatting output")
+            .unwrap();
+
+        // 4. Review screen lists all 3 worktrees ready for review
+        let res = client
+            .get(format!("{base}/api/worktrees"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let wts: Vec<oblivion_core::WorktreeInfo> = res.json().await.unwrap();
+        assert_eq!(wts.len(), 3);
+        assert!(wts
+            .iter()
+            .all(|w| w.status == oblivion_core::WorktreeStatus::ReadyForReview));
+
+        // 5. Inspect diff for each worktree from the review screen
+        let res1 = client
+            .get(format!("{base}/api/worktrees/{}/diff", wt1.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res1.status(), StatusCode::OK);
+        let diff1: serde_json::Value = res1.json().await.unwrap();
+        assert!(diff1["diff"].as_str().unwrap().contains("+    return True"));
+
+        let res2 = client
+            .get(format!("{base}/api/worktrees/{}/diff", wt2.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res2.status(), StatusCode::OK);
+        let diff2: serde_json::Value = res2.json().await.unwrap();
+        assert!(diff2["diff"].as_str().unwrap().contains("+    return 42"));
+
+        let res3 = client
+            .get(format!("{base}/api/worktrees/{}/diff", wt3.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res3.status(), StatusCode::OK);
+        let diff3: serde_json::Value = res3.json().await.unwrap();
+        assert!(diff3["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+    return 'json'"));
+
+        // 6. Merge all three from the review screen
+        let m1 = client
+            .post(format!("{base}/api/worktrees/{}/merge", wt1.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(m1.status(), StatusCode::OK);
+
+        let m2 = client
+            .post(format!("{base}/api/worktrees/{}/merge", wt2.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(m2.status(), StatusCode::OK);
+
+        let m3 = client
+            .post(format!("{base}/api/worktrees/{}/merge", wt3.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(m3.status(), StatusCode::OK);
+
+        // 7. Verify all three fixes are merged into the base repo
+        let auth_content = std::fs::read_to_string(repo_dir.join("auth.py")).unwrap();
+        assert!(
+            auth_content.contains("return True"),
+            "auth.py should contain fix"
+        );
+
+        let calc_content = std::fs::read_to_string(repo_dir.join("calc.py")).unwrap();
+        assert!(
+            calc_content.contains("return 42"),
+            "calc.py should contain fix"
+        );
+
+        let fmt_content = std::fs::read_to_string(repo_dir.join("fmt.py")).unwrap();
+        assert!(
+            fmt_content.contains("return 'json'"),
+            "fmt.py should contain fix"
+        );
+
+        // 8. Test rejection workflow
+        let wt4 = wm.create_worktree("rejected-experiment").unwrap();
+        std::fs::write(wt4.path.join("bad.txt"), "bad experiment\n").unwrap();
+        wm.commit_worktree(&wt4.id, "experimental commit").unwrap();
+
+        let rej = client
+            .post(format!("{base}/api/worktrees/{}/reject", wt4.id))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rej.status(), StatusCode::OK);
+        assert!(
+            !repo_dir.join("bad.txt").exists(),
+            "rejected file must not exist in main repo"
+        );
+        assert!(
+            !wt4.path.exists(),
+            "worktree directory must be removed on rejection"
+        );
+    }
+
+    #[tokio::test]
+    async fn web_gallery_api_endpoints() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join(".oblivion");
+        std::fs::create_dir_all(&home).unwrap();
+        let config_path = home.join("oblivion.toml");
+        std::fs::write(&config_path, "").unwrap();
+
+        let store =
+            Arc::new(oblivion_store::Store::open(&tmp.path().join("test_gallery.db")).unwrap());
+        let (url, _seen) = crate::testkit::fake_server(vec![]).await;
+        let (_worker, controls, _events) = crate::testkit::worker(&url, tmp.path());
+
+        let bus = Arc::new(Bus::default());
+        let token = "test-gallery-token-123";
+        let state = WebState {
+            token: token.into(),
+            controls,
+            bus,
+            store: store.clone(),
+            ollama: None,
+            routing: Arc::new(std::sync::RwLock::new(
+                oblivion_core::config::RoutingSettings::default(),
+            )),
+            config_path: Some(config_path.clone()),
+            voice_transcriber: None,
+            voice_synthesizer: None,
+            wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scheduler: None,
+            worktree_manager: None,
+        };
+
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", addr);
+
+        // 1. Unauthorized check
+        let unauth = client
+            .get(format!("{base}/api/gallery"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Authorized list all
+        let res = client
+            .get(format!("{base}/api/gallery"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let items: Vec<crate::gallery::GalleryItem> = res.json().await.unwrap();
+        assert!(items.len() >= 20);
+        assert!(items.iter().any(|i| i.item_type == "skill"));
+        assert!(items.iter().any(|i| i.item_type == "connector"));
+
+        // 3. Filter by type=skill
+        let res_skills = client
+            .get(format!("{base}/api/gallery?type=skill"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_skills.status(), StatusCode::OK);
+        let skills: Vec<crate::gallery::GalleryItem> = res_skills.json().await.unwrap();
+        assert!(skills.iter().all(|i| i.item_type == "skill"));
+
+        // 4. Filter by type=connector
+        let res_conns = client
+            .get(format!("{base}/api/gallery?type=connector"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_conns.status(), StatusCode::OK);
+        let conns: Vec<crate::gallery::GalleryItem> = res_conns.json().await.unwrap();
+        assert!(conns.iter().all(|i| i.item_type == "connector"));
+
+        // 5. Inspect permissions preview
+        let res_perms = client
+            .get(format!(
+                "{base}/api/gallery/skill:security-review/permissions"
+            ))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_perms.status(), StatusCode::OK);
+        let perms: Vec<crate::gallery::PermissionPreview> = res_perms.json().await.unwrap();
+        assert!(!perms.is_empty());
+        assert!(perms.iter().any(|p| p.category == "Filesystem"));
+
+        // 6. Install (enable) connector
+        let res_inst = client
+            .post(format!("{base}/api/gallery/connector:github/install"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_inst.status(), StatusCode::OK);
+        let installed: crate::gallery::GalleryItem = res_inst.json().await.unwrap();
+        assert_eq!(installed.status, "installed");
+
+        // 7. Remove (disable) connector
+        let res_rem = client
+            .post(format!("{base}/api/gallery/connector:github/remove"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_rem.status(), StatusCode::OK);
+        let removed: crate::gallery::GalleryItem = res_rem.json().await.unwrap();
+        assert_eq!(removed.status, "available");
+    }
+
+    #[tokio::test]
+    async fn web_evals_api_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = "test-token-evals";
+        let (url, _seen) = crate::testkit::fake_server(vec![]).await;
+        let (_worker, controls, _events) = crate::testkit::worker(&url, dir.path());
+        let store = Arc::new(oblivion_store::Store::in_memory().unwrap());
+        let routing = Arc::new(std::sync::RwLock::new(
+            oblivion_core::config::RoutingSettings::default(),
+        ));
+        let bus = Arc::new(Bus::default());
+
+        let home = dir.path().join(".oblivion");
+        std::fs::create_dir_all(&home).unwrap();
+        let traces_dir = home.join("traces");
+        std::fs::create_dir_all(&traces_dir).unwrap();
+        let evals_dir = dir.path().join("evals");
+        std::fs::create_dir_all(evals_dir.join("tasks")).unwrap();
+        std::fs::create_dir_all(evals_dir.join("results")).unwrap();
+
+        // Write a test failed trace into traces_dir
+        let run_id = "20261128-150000-evaltest";
+        let trace_path = traces_dir.join(format!("{run_id}.jsonl"));
+        let mut trace_file = std::fs::File::create(&trace_path).unwrap();
+        use std::io::Write;
+        let start_entry = crate::trace::TraceEntry::Start {
+            run_id: run_id.to_string(),
+            timestamp: "2026-11-28T15:00:00Z".to_string(),
+            prompt: "Fix crash on invalid input".to_string(),
+            cwd: dir.path().display().to_string(),
+        };
+        let end_entry = crate::trace::TraceEntry::TurnEnd {
+            timestamp: "2026-11-28T15:00:03Z".to_string(),
+            duration_ms: 3000,
+            steps: 1,
+            tool_calls: 1,
+            prompt_tokens: 150,
+            completion_tokens: 30,
+            outcome: "error".to_string(),
+            error: Some("ValueError: invalid literal".to_string()),
+        };
+        writeln!(
+            trace_file,
+            "{}",
+            serde_json::to_string(&start_entry).unwrap()
+        )
+        .unwrap();
+        writeln!(trace_file, "{}", serde_json::to_string(&end_entry).unwrap()).unwrap();
+
+        // Set environment variable so resolve_evals_dir and resolve_traces_dir pick up our temp folders
+        std::env::set_var("OBLIVION_EVALS_DIR", &evals_dir);
+        std::env::set_var("OBLIVION_TRACES_DIR", &traces_dir);
+
+        let state = WebState {
+            token: token.into(),
+            controls,
+            bus,
+            store,
+            ollama: None,
+            routing,
+            config_path: Some(dir.path().join("oblivion.toml")),
+            voice_transcriber: None,
+            voice_synthesizer: None,
+            wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scheduler: None,
+            worktree_manager: None,
+        };
+
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", addr);
+
+        // 1. Unauthorized check
+        let unauth = client
+            .get(format!("{base}/api/evals/report"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Authorized get weekly report
+        let rep_res = client
+            .get(format!("{base}/api/evals/report?days=7"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rep_res.status(), StatusCode::OK);
+        let report: crate::eval_loop::WeeklyReport = rep_res.json().await.unwrap();
+        assert_eq!(report.days, 7);
+
+        // 3. Save failed run as eval
+        let save_res = client
+            .post(format!("{base}/api/evals/save"))
+            .header("x-oblivion-token", token)
+            .json(&serde_json::json!({
+                "run_id": run_id,
+                "name": "invalid-input-bug"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(save_res.status(), StatusCode::OK);
+        let saved: crate::eval_loop::SavedEvalCase = save_res.json().await.unwrap();
+        assert_eq!(saved.source_run_id, run_id);
+        assert!(saved.task_id.contains("invalid-input-bug"));
+
+        // 4. List saved evals
+        let list_res = client
+            .get(format!("{base}/api/evals/saved"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let saved_list: Vec<crate::eval_loop::SavedEvalCase> = list_res.json().await.unwrap();
+        assert_eq!(saved_list.len(), 1);
+        assert_eq!(saved_list[0].task_id, saved.task_id);
+
+        // Clean up env vars
+        std::env::remove_var("OBLIVION_EVALS_DIR");
+        std::env::remove_var("OBLIVION_TRACES_DIR");
     }
 }

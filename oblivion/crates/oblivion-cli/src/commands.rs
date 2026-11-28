@@ -3,7 +3,9 @@
 //! UI and the web UI can each show it their own way.
 
 use anyhow::{Context, Result};
-use oblivion_core::{Agent, AgentEvent, ApprovalMode};
+use oblivion_core::{
+    Agent, AgentEvent, ApprovalMode, HookActionOnFailure, HookEvent, WorktreeStatus,
+};
 use oblivion_mcp::McpHub;
 use oblivion_skills::SkillSet;
 use oblivion_tools::TodoList;
@@ -101,6 +103,11 @@ pub const HELP: &str = "\
 /secrets       show secrets scanner status and findings for this session
 /secrets-toggle toggle outgoing secrets scanning on or off
 /network       show or configure network allow list (/network on|off|add <d>|remove <d>)
+/review        inspect and merge worktree sub-agents (/review list|diff <id>|merge <id>|reject <id>|spawn <name> <task>)
+/worktrees     alias for /review
+/hooks         show or toggle configured tool hooks (/hooks list|on|off)
+/gallery       browse and install skills & connectors (/gallery list|preview <n>|install <n>|update <n>|remove <n>)
+/eval          save a failed run or show weekly report (/eval save <run_id> | /eval report | /eval failed)
 /skills        list skills; run one with /<skill-name> [request]
 /mcp           list MCP servers and their tools
 /exit          quit";
@@ -335,6 +342,315 @@ pub async fn handle_command(
                 }
             } else {
                 "Usage: /network [status|on|off|add <domain>|remove <domain>]".to_string()
+            }
+        }
+        "worktrees" | "review" => {
+            let Some(wm) = agent.worktree_manager() else {
+                return Ok(Command::Done(
+                    "Worktree sub-agents are not available (workspace is not inside a git repository)."
+                        .to_string(),
+                ));
+            };
+
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            let subcmd = parts.first().copied().unwrap_or("list");
+
+            match subcmd {
+                "list" => {
+                    let wts = wm.list_worktrees();
+                    if wts.is_empty() {
+                        "No worktree sub-agents active or staged for review.".to_string()
+                    } else {
+                        let mut lines = Vec::new();
+                        lines.push(format!(
+                            "{:<14} {:<16} {:<24} {:<12} DIFF",
+                            "ID", "STATUS", "BRANCH", "TASK"
+                        ));
+                        lines.push("-".repeat(75));
+                        for w in wts {
+                            let status = match w.status {
+                                WorktreeStatus::Running => "running",
+                                WorktreeStatus::ReadyForReview => "ready_for_review",
+                                WorktreeStatus::Merged => "merged",
+                                WorktreeStatus::Rejected => "rejected",
+                                WorktreeStatus::Failed(ref err) => err.as_str(),
+                            };
+                            let diff = w.diff_stat.unwrap_or_else(|| "-".into());
+                            let diff_first = diff.lines().next().unwrap_or("-");
+                            lines.push(format!(
+                                "{:<14} {:<16} {:<24} {:<12} {}",
+                                w.id, status, w.branch, w.task_name, diff_first
+                            ));
+                        }
+                        lines.push("\nCommands: /review diff <id> | /review merge <id> | /review reject <id>".into());
+                        lines.join("\n")
+                    }
+                }
+                "diff" => {
+                    let id = parts.get(1).copied().unwrap_or("");
+                    if id.is_empty() {
+                        "Usage: /review diff <worktree_id>".to_string()
+                    } else {
+                        match wm.get_diff(id) {
+                            Ok(diff) => {
+                                if diff.trim().is_empty() {
+                                    format!("No changes in worktree '{id}'.")
+                                } else {
+                                    format!("--- Diff for worktree {id} ---\n{diff}")
+                                }
+                            }
+                            Err(e) => format!("Error getting diff for '{id}': {e}"),
+                        }
+                    }
+                }
+                "merge" => {
+                    let id = parts.get(1).copied().unwrap_or("");
+                    if id.is_empty() {
+                        "Usage: /review merge <worktree_id>".to_string()
+                    } else {
+                        match wm.merge_worktree(id) {
+                            Ok(()) => format!(
+                                "✓ Worktree '{id}' successfully merged into {} and cleaned up.",
+                                wm.base_branch()
+                            ),
+                            Err(e) => format!("✗ Merge failed for '{id}': {e}"),
+                        }
+                    }
+                }
+                "reject" => {
+                    let id = parts.get(1).copied().unwrap_or("");
+                    if id.is_empty() {
+                        "Usage: /review reject <worktree_id>".to_string()
+                    } else {
+                        match wm.reject_worktree(id) {
+                            Ok(()) => format!("✓ Worktree '{id}' rejected and discarded."),
+                            Err(e) => format!("✗ Rejection failed for '{id}': {e}"),
+                        }
+                    }
+                }
+                "spawn" => {
+                    let task_name = parts.get(1).copied().unwrap_or("");
+                    let prompt = parts.get(2..).map(|p| p.join(" ")).unwrap_or_default();
+                    if task_name.is_empty() || prompt.trim().is_empty() {
+                        "Usage: /review spawn <task-slug> <implementation instructions>".to_string()
+                    } else {
+                        return Ok(Command::Run(format!(
+                            "Start a write-capable worktree sub-agent using the `worktree_task` tool:\ntask_name: {task_name}\nprompt: {prompt}"
+                        )));
+                    }
+                }
+                _ => "Usage: /review [list|diff <id>|merge <id>|reject <id>|spawn <name> <prompt>]"
+                    .to_string(),
+            }
+        }
+        "hooks" => {
+            if arg == "off" {
+                agent.hook_runner.settings.enabled = false;
+                "Tool hooks DISABLED.".to_string()
+            } else if arg == "on" {
+                agent.hook_runner.settings.enabled = true;
+                "Tool hooks ENABLED.".to_string()
+            } else {
+                let s = &agent.hook_runner.settings;
+                let status = if s.enabled { "ENABLED" } else { "DISABLED" };
+                if s.definitions.is_empty() {
+                    format!("Hooks are {status}, but no hook definitions are configured in oblivion.toml.")
+                } else {
+                    let mut lines = Vec::new();
+                    lines.push(format!(
+                        "Tool hooks ({status}, {} defined):",
+                        s.definitions.len()
+                    ));
+                    lines.push(format!(
+                        "{:<10} {:<16} {:<8} {:<10} COMMAND",
+                        "EVENT", "TOOL", "ENABLED", "ON_FAILURE"
+                    ));
+                    lines.push("-".repeat(70));
+                    for h in &s.definitions {
+                        let ev = match h.event {
+                            HookEvent::PreTool => "pre_tool",
+                            HookEvent::PostTool => "post_tool",
+                        };
+                        let on_fail = match h.on_failure {
+                            HookActionOnFailure::Block => "block",
+                            HookActionOnFailure::Warn => "warn",
+                        };
+                        lines.push(format!(
+                            "{:<10} {:<16} {:<8} {:<10} {}",
+                            ev, h.tool, h.enabled, on_fail, h.command
+                        ));
+                    }
+                    lines.join("\n")
+                }
+            }
+        }
+        "gallery" => {
+            let home = oblivion_core::config::home_dir();
+            let cfg_path = oblivion_core::config::default_config_path();
+            let config = oblivion_core::Config::load(&cfg_path).unwrap_or_default();
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            let subcmd = parts.first().copied().unwrap_or("list");
+
+            match subcmd {
+                "list" => {
+                    let items = crate::gallery::list_gallery_items(&home, &config);
+                    if items.is_empty() {
+                        "Gallery is empty.".to_string()
+                    } else {
+                        let mut lines = Vec::new();
+                        lines.push(format!("{:<18} {:<10} {:<12} {:<10} DESCRIPTION", "NAME", "TYPE", "STATUS", "RISK"));
+                        lines.push("-".repeat(75));
+                        for item in items {
+                            let max_risk = if item.permissions.iter().any(|p| p.level == "risky") {
+                                "risky"
+                            } else if item.permissions.iter().all(|p| p.level == "safe") {
+                                "safe"
+                            } else {
+                                "moderate"
+                            };
+                            let d: String = item.description.chars().take(35).collect();
+                            lines.push(format!("{:<18} {:<10} {:<12} {:<10} {}", item.name, item.item_type, item.status, max_risk, d));
+                        }
+                        lines.push("\nCommands: /gallery preview <name> | /gallery install <name> | /gallery update <name> | /gallery remove <name>".into());
+                        lines.join("\n")
+                    }
+                }
+                "preview" => {
+                    let name = parts.get(1).copied().unwrap_or("");
+                    if name.is_empty() {
+                        "Usage: /gallery preview <name>".to_string()
+                    } else {
+                        match crate::gallery::get_item_permissions(name, &home, &config) {
+                            Ok(perms) => {
+                                let mut lines = Vec::new();
+                                lines.push(format!("Permissions preview for '{name}':"));
+                                for p in perms {
+                                    lines.push(format!("  [{}] {}: {}", p.level.to_uppercase(), p.name, p.description));
+                                }
+                                lines.join("\n")
+                            }
+                            Err(e) => format!("Error previewing permissions for '{name}': {e}"),
+                        }
+                    }
+                }
+                "install" => {
+                    let name = parts.get(1).copied().unwrap_or("");
+                    if name.is_empty() {
+                        "Usage: /gallery install <name>".to_string()
+                    } else {
+                        match crate::gallery::install_item(name, &home, &cfg_path) {
+                            Ok(item) => format!("Successfully installed {} '{}'.", item.item_type, item.name),
+                            Err(e) => format!("Error installing '{name}': {e}"),
+                        }
+                    }
+                }
+                "update" => {
+                    let name = parts.get(1).copied().unwrap_or("");
+                    if name.is_empty() {
+                        "Usage: /gallery update <name>".to_string()
+                    } else {
+                        match crate::gallery::update_item(name, &home, &cfg_path) {
+                            Ok(item) => format!("Successfully updated {} '{}'.", item.item_type, item.name),
+                            Err(e) => format!("Error updating '{name}': {e}"),
+                        }
+                    }
+                }
+                "remove" | "uninstall" => {
+                    let name = parts.get(1).copied().unwrap_or("");
+                    if name.is_empty() {
+                        "Usage: /gallery remove <name>".to_string()
+                    } else {
+                        match crate::gallery::remove_item(name, &home, &cfg_path) {
+                            Ok(item) => format!("Successfully removed {} '{}'.", item.item_type, item.name),
+                            Err(e) => format!("Error removing '{name}': {e}"),
+                        }
+                    }
+                }
+                _ => "Unknown gallery command. Usage: /gallery [list|preview <name>|install <name>|update <name>|remove <name>]".to_string(),
+            }
+        }
+        "eval" => {
+            let home = oblivion_core::config::home_dir();
+            let traces_dir = home.join("traces");
+            let evals_dir = crate::eval_loop::resolve_evals_dir(Some(agent.tools.root()), &home);
+            let tasks_dir = evals_dir.join("tasks");
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            let subcmd = parts.first().copied().unwrap_or("report");
+
+            match subcmd {
+                "save" => {
+                    let run_id = parts.get(1).copied().unwrap_or("");
+                    if run_id.is_empty() {
+                        "Usage: /eval save <run_id> [custom_name]".to_string()
+                    } else {
+                        let custom = parts.get(2).copied();
+                        match crate::eval_loop::save_run_as_eval(&traces_dir, &tasks_dir, run_id, custom, None) {
+                            Ok(saved) => format!(
+                                "✓ Saved run '{run_id}' as eval case: {}\n  Folder: {}\n  Skill:  {}\n  Model:  {}",
+                                saved.task_id, saved.task_dir, saved.skill, saved.model
+                            ),
+                            Err(e) => format!("Failed to save eval case: {e:#}"),
+                        }
+                    }
+                }
+                "report" | "weekly" => {
+                    let days: u32 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(7);
+                    match crate::eval_loop::generate_weekly_report(&evals_dir, &traces_dir, days) {
+                        Ok(rep) => rep.format_text(),
+                        Err(e) => format!("Failed to generate eval report: {e:#}"),
+                    }
+                }
+                "failed" | "recent" => {
+                    match crate::eval_loop::list_failed_runs(&traces_dir, &tasks_dir, 10) {
+                        Ok(runs) => {
+                            if runs.is_empty() {
+                                "✓ No recent failed or undone runs found in traces.".to_string()
+                            } else {
+                                let mut lines = vec![
+                                    format!("{:<26} {:<16} {:<10} PROMPT", "RUN ID", "MODEL", "STATUS"),
+                                    "-".repeat(75),
+                                ];
+                                for r in runs {
+                                    let status = if r.already_saved { "SAVED" } else { "READY" };
+                                    let p_short: String = if r.prompt.len() > 30 {
+                                        format!("{}…", &r.prompt[..29])
+                                    } else {
+                                        r.prompt.clone()
+                                    };
+                                    lines.push(format!("{:<26} {:<16} {:<10} {}", r.run_id, r.model, status, p_short));
+                                }
+                                lines.push("\nSave any run as eval: /eval save <run_id>".to_string());
+                                lines.join("\n")
+                            }
+                        }
+                        Err(e) => format!("Failed to list failed runs: {e:#}"),
+                    }
+                }
+                "saved" | "list" => {
+                    match crate::eval_loop::list_saved_evals(&tasks_dir) {
+                        Ok(cases) => {
+                            if cases.is_empty() {
+                                "No saved eval cases yet. Use /eval save <run_id> to create one.".to_string()
+                            } else {
+                                let mut lines = vec![
+                                    format!("{:<30} {:<16} {:<18} PROMPT", "TASK ID", "SKILL", "SOURCE RUN"),
+                                    "-".repeat(75),
+                                ];
+                                for c in cases {
+                                    let p_short: String = if c.prompt.len() > 25 {
+                                        format!("{}…", &c.prompt[..24])
+                                    } else {
+                                        c.prompt.clone()
+                                    };
+                                    lines.push(format!("{:<30} {:<16} {:<18} {}", c.task_id, c.skill, c.source_run_id, p_short));
+                                }
+                                lines.join("\n")
+                            }
+                        }
+                        Err(e) => format!("Failed to list saved evals: {e:#}"),
+                    }
+                }
+                _ => "Unknown eval subcommand. Usage: /eval [report [days]|save <run_id>|failed|saved]".to_string(),
             }
         }
         "session" => format!("Session {}", agent.session.id),
@@ -1497,6 +1813,181 @@ mod tests {
         .unwrap();
         if let Command::Done(txt) = res {
             assert!(txt.contains("Deleted collection"));
+        } else {
+            panic!("expected Command::Done");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_hooks_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tx, _rx) = crate::app::channels();
+        let approvals = crate::app::Approvals::new(tx);
+        let tools = oblivion_tools::ToolBox::new(
+            tmp.path(),
+            oblivion_tools::Shell::Cmd,
+            tmp.path().join(".snap"),
+        );
+        let mut a = Agent::new(
+            oblivion_providers::Router::new(vec![]),
+            tools,
+            approvals.approver(),
+            ApprovalMode::Ask,
+            10,
+            "system".into(),
+        );
+
+        a.set_hook_runner(oblivion_core::HookRunner::new(
+            oblivion_core::HookSettings {
+                enabled: true,
+                definitions: vec![oblivion_core::HookEntry {
+                    event: oblivion_core::HookEvent::PreTool,
+                    tool: "shell".into(),
+                    command: "echo pre-check".into(),
+                    cwd: None,
+                    timeout_secs: 5,
+                    on_failure: oblivion_core::HookActionOnFailure::Block,
+                    enabled: true,
+                }],
+            },
+        ));
+
+        let skills = SkillSet::default();
+        let hub = McpHub::new(vec![]);
+        let mut sink = |_e: AgentEvent| {};
+
+        // 1. /hooks list shows configured hook
+        let res = handle_command(&mut a, &skills, &hub, None, "hooks list", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Tool hooks (ENABLED, 1 defined):"));
+            assert!(txt.contains("pre_tool"));
+            assert!(txt.contains("shell"));
+            assert!(txt.contains("echo pre-check"));
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 2. /hooks off disables hooks
+        let res = handle_command(&mut a, &skills, &hub, None, "hooks off", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Tool hooks DISABLED."));
+            assert!(!a.hook_runner.settings.enabled);
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 3. /hooks on re-enables hooks
+        let res = handle_command(&mut a, &skills, &hub, None, "hooks on", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Tool hooks ENABLED."));
+            assert!(a.hook_runner.settings.enabled);
+        } else {
+            panic!("expected Command::Done");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_gallery_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tx, _rx) = crate::app::channels();
+        let approvals = crate::app::Approvals::new(tx);
+        let tools = oblivion_tools::ToolBox::new(
+            tmp.path(),
+            oblivion_tools::Shell::Cmd,
+            tmp.path().join(".snap"),
+        );
+        let mut a = Agent::new(
+            oblivion_providers::Router::new(vec![]),
+            tools,
+            approvals.approver(),
+            ApprovalMode::Ask,
+            10,
+            "system".into(),
+        );
+
+        let skills = SkillSet::default();
+        let hub = McpHub::new(vec![]);
+        let mut sink = |_e: AgentEvent| {};
+
+        // 1. /gallery list shows skills and connectors
+        let res = handle_command(&mut a, &skills, &hub, None, "gallery list", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("refactor"));
+            assert!(txt.contains("github"));
+            assert!(txt.contains("DESCRIPTION"));
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 2. /gallery preview shows permission details
+        let res = handle_command(
+            &mut a,
+            &skills,
+            &hub,
+            None,
+            "gallery preview refactor",
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Permissions preview for 'refactor':"));
+            assert!(
+                txt.contains("Shell Command Execution") || txt.contains("Modify Workspace Files")
+            );
+        } else {
+            panic!("expected Command::Done");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_eval_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tx, _rx) = crate::app::channels();
+        let approvals = crate::app::Approvals::new(tx);
+        let tools = oblivion_tools::ToolBox::new(
+            tmp.path(),
+            oblivion_tools::Shell::Cmd,
+            tmp.path().join(".snap"),
+        );
+        let mut a = Agent::new(
+            oblivion_providers::Router::new(vec![]),
+            tools,
+            approvals.approver(),
+            oblivion_core::ApprovalMode::Ask,
+            10,
+            "test".to_string(),
+        );
+        let skills = SkillSet::default();
+        let hub = McpHub::new(vec![]);
+        let mut sink = |_e: AgentEvent| {};
+
+        // 1. /eval report generates text report
+        let res = handle_command(&mut a, &skills, &hub, None, "eval report", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("WEEKLY PASS-RATE & QUALITY REPORT"));
+            assert!(txt.contains("PASS RATE PER MODEL"));
+            assert!(txt.contains("PASS RATE PER SKILL"));
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 2. /eval failed returns recent failed runs list
+        let res = handle_command(&mut a, &skills, &hub, None, "eval failed", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("No recent failed") || txt.contains("RUN ID"));
         } else {
             panic!("expected Command::Done");
         }

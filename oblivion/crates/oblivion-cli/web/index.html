@@ -91,7 +91,9 @@ select.mode { background: var(--panel-2); border: 1px solid var(--line); border-
 
 .note { color: var(--muted); font-size: 12.5px; margin: 0 0 8px; display: flex; gap: 7px; }
 .note.warn { color: var(--warn); } .note.err { color: var(--err); }
-.end { color: var(--faint); font-size: 12px; margin: 4px 0 22px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.end { color: var(--faint); font-size: 12px; margin: 4px 0 22px; padding-top: 8px; border-top: 1px dashed var(--line); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.save-eval-btn { padding: 3px 9px; font-size: 11px; font-weight: 600; border-radius: 4px; border: 1px solid rgba(6,182,212,0.4); background: rgba(6,182,212,0.15); color: #0891b2; cursor: pointer; }
+.save-eval-btn:hover { background: #06b6d4; color: #fff; }
 .info { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); margin: 0 0 14px; }
 .info pre { margin: 0; padding: 10px 12px; font: 12.5px/1.55 var(--mono); white-space: pre-wrap; }
 
@@ -219,7 +221,7 @@ aside h2:first-child { margin-top: 2px; }
 const token = new URLSearchParams(location.hash.slice(1)).get("t") || new URLSearchParams(location.search).get("t") || "";
 const $ = (id) => document.getElementById(id);
 const log = $("log"), input = $("input");
-const COMMANDS = ["help", "undo", "models", "todo", "compact", "model ", "approval ", "clear", "session", "skills", "mcp"];
+const COMMANDS = ["help", "undo", "models", "todo", "compact", "model ", "approval ", "clear", "session", "skills", "mcp", "eval", "eval report"];
 
 let lastSeq = 0, opened = false, state = null, busy = false, busySince = 0;
 let bot = null, botText = "";            // the assistant message being streamed
@@ -423,7 +425,30 @@ function handle(e) {
       const t = e.outcome === "cancelled" ? "Stopped. File changes so far are kept; Undo reverts them."
         : e.outcome === "error" ? "✗ " + (e.error || "error")
         : `${e.steps} step(s) · ${e.tool_calls} tool call(s)` + (e.prompt_tokens + e.completion_tokens ? ` · ${fmtK(e.prompt_tokens)} in / ${fmtK(e.completion_tokens)} out tokens` : "");
-      add(el("div", "end" + (e.outcome === "error" ? " note err" : ""), esc(t)));
+      const endEl = el("div", "end" + (e.outcome === "error" ? " note err" : ""), `<span>${esc(t)}</span>`);
+      if ((e.outcome === "error" || e.outcome === "cancelled") && e.trace_id) {
+        const btn = el("button", "save-eval-btn", "⚡ Save Failed Run as Eval");
+        btn.onclick = async () => {
+          btn.disabled = true;
+          btn.textContent = "Saving...";
+          try {
+            const res = await fetch("/api/evals/save", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "x-oblivion-token": token },
+              body: JSON.stringify({ run_id: e.trace_id })
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const data = await res.json();
+            btn.textContent = `✓ Saved as Eval: ${data.task_id}`;
+          } catch (err) {
+            btn.disabled = false;
+            btn.textContent = "⚡ Save Failed Run as Eval";
+            note(`Failed to save eval: ${err.message}`, "err", "✗");
+          }
+        };
+        endEl.appendChild(btn);
+      }
+      add(endEl);
       break;
     }
     case "approval": approval(e); break;

@@ -851,5 +851,255 @@ def test_oblivion_network_allow_list_endpoints(client, auth_headers, monkeypatch
     assert "docs.rs" in r_status2.get_json()["allowed_domains"]
 
 
+def test_oblivion_worktrees_bridge_endpoints(client, auth_headers, monkeypatch):
+    """GET and POST /api/oblivion/worktrees* endpoints."""
+    class FakeWorktreesBridge:
+        def __init__(self):
+            self.worktrees = [
+                {
+                    "id": "wt-101",
+                    "task_name": "fix-login-bug",
+                    "branch": "subagent/wt-101-fix-login-bug",
+                    "base_branch": "main",
+                    "path": "/tmp/wt-101",
+                    "status": "ready_for_review",
+                    "created_at": "2026-11-22T10:00:00Z",
+                    "diff_stat": "auth.py | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)",
+                }
+            ]
+
+        def request(self, method, path, body=None):
+            if path in ("/api/worktrees", "/api/oblivion/worktrees"):
+                if method == "GET":
+                    return 200, json.dumps(self.worktrees), "application/json"
+                if method == "POST":
+                    new_wt = {
+                        "id": "wt-102",
+                        "task_name": (body or {}).get("task_name", "task"),
+                        "branch": "subagent/wt-102-task",
+                        "base_branch": "main",
+                        "path": "/tmp/wt-102",
+                        "status": "running",
+                        "created_at": "2026-11-22T10:05:00Z",
+                        "diff_stat": None,
+                    }
+                    self.worktrees.append(new_wt)
+                    return 200, json.dumps(new_wt), "application/json"
+            if path.startswith("/api/worktrees/") and path.endswith("/diff"):
+                return 200, json.dumps({"id": "wt-101", "diff": "+    return True\n-    return False"}), "application/json"
+            if path.startswith("/api/worktrees/") and path.endswith("/merge"):
+                return 200, json.dumps({"id": "wt-101", "status": "merged", "success": True}), "application/json"
+            if path.startswith("/api/worktrees/") and path.endswith("/reject"):
+                return 200, json.dumps({"id": "wt-101", "status": "rejected", "success": True}), "application/json"
+            return 404, json.dumps({"error": "not found"}), "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeWorktreesBridge())
+
+    # Unauthorized
+    assert client.get("/api/oblivion/worktrees").status_code == 403
+    assert client.get("/api/oblivion/worktrees/wt-101/diff").status_code == 403
+    assert client.post("/api/oblivion/worktrees/wt-101/merge").status_code == 403
+    assert client.post("/api/oblivion/worktrees/wt-101/reject").status_code == 403
+
+    # Authorized GET list
+    r_list = client.get("/api/oblivion/worktrees", headers=auth_headers)
+    assert r_list.status_code == 200
+    wts = r_list.get_json()
+    assert len(wts) == 1
+    assert wts[0]["id"] == "wt-101"
+    assert wts[0]["status"] == "ready_for_review"
+
+    # Authorized GET diff
+    r_diff = client.get("/api/oblivion/worktrees/wt-101/diff", headers=auth_headers)
+    assert r_diff.status_code == 200
+    assert "+    return True" in r_diff.get_json()["diff"]
+
+    # Authorized POST merge
+    r_merge = client.post("/api/oblivion/worktrees/wt-101/merge", headers=auth_headers)
+    assert r_merge.status_code == 200
+    assert r_merge.get_json()["success"] is True
+
+    # Authorized POST reject
+    r_rej = client.post("/api/oblivion/worktrees/wt-101/reject", headers=auth_headers)
+    assert r_rej.status_code == 200
+    assert r_rej.get_json()["status"] == "rejected"
+
+
+def test_oblivion_gallery_routes(client, auth_headers, monkeypatch):
+    """Test /api/oblivion/gallery* proxy routes with authentication and mock responses."""
+    class FakeGalleryBridge:
+        def request(self, method, path, body=None, timeout=30):
+            if path == "/api/gallery" and method == "GET":
+                return 200, json.dumps([
+                    {
+                        "id": "skill:security-review",
+                        "item_type": "skill",
+                        "name": "security-review",
+                        "display_name": "Security Review",
+                        "description": "Scan code for vulnerabilities",
+                        "category": "Code Quality",
+                        "version": "1.0.0",
+                        "status": "available",
+                        "permissions": [{"category": "Filesystem", "name": "Read", "description": "Read files", "level": "safe"}]
+                    },
+                    {
+                        "id": "connector:github",
+                        "item_type": "connector",
+                        "name": "github",
+                        "display_name": "GitHub",
+                        "description": "GitHub MCP Connector",
+                        "category": "Integration",
+                        "version": "1.0.0",
+                        "status": "installed",
+                        "permissions": [{"category": "Network", "name": "API Endpoint", "description": "api.githubcopilot.com", "level": "moderate"}]
+                    }
+                ]), "application/json"
+            elif path == "/api/gallery/skill:security-review/permissions" and method == "GET":
+                return 200, json.dumps([
+                    {"category": "Filesystem", "name": "Read Workspace Files", "description": "Read only", "level": "safe"}
+                ]), "application/json"
+            elif path == "/api/gallery/skill:security-review/install" and method == "POST":
+                return 200, json.dumps({
+                    "id": "skill:security-review",
+                    "status": "installed"
+                }), "application/json"
+            elif path == "/api/gallery/skill:security-review/update" and method == "POST":
+                return 200, json.dumps({
+                    "id": "skill:security-review",
+                    "status": "installed"
+                }), "application/json"
+            elif path == "/api/gallery/skill:security-review/remove" and method == "POST":
+                return 200, json.dumps({
+                    "id": "skill:security-review",
+                    "status": "available"
+                }), "application/json"
+            return 404, json.dumps({"error": "not found"}), "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeGalleryBridge())
+
+    # Unauthorized calls return 403
+    assert client.get("/api/oblivion/gallery").status_code == 403
+    assert client.get("/api/oblivion/gallery/skill:security-review/permissions").status_code == 403
+    assert client.post("/api/oblivion/gallery/skill:security-review/install").status_code == 403
+    assert client.post("/api/oblivion/gallery/skill:security-review/update").status_code == 403
+    assert client.post("/api/oblivion/gallery/skill:security-review/remove").status_code == 403
+
+    # Authorized GET list
+    r_list = client.get("/api/oblivion/gallery", headers=auth_headers)
+    assert r_list.status_code == 200
+    items = r_list.get_json()
+    assert len(items) == 2
+    assert items[0]["name"] == "security-review"
+    assert items[1]["name"] == "github"
+
+    # Authorized GET permissions preview
+    r_perms = client.get("/api/oblivion/gallery/skill:security-review/permissions", headers=auth_headers)
+    assert r_perms.status_code == 200
+    perms = r_perms.get_json()
+    assert len(perms) == 1
+    assert perms[0]["level"] == "safe"
+
+    # Authorized POST install
+    r_inst = client.post("/api/oblivion/gallery/skill:security-review/install", headers=auth_headers)
+    assert r_inst.status_code == 200
+    assert r_inst.get_json()["status"] == "installed"
+
+    # Authorized POST update
+    r_upd = client.post("/api/oblivion/gallery/skill:security-review/update", headers=auth_headers)
+    assert r_upd.status_code == 200
+    assert r_upd.get_json()["status"] == "installed"
+
+    # Authorized POST remove
+    r_rem = client.post("/api/oblivion/gallery/skill:security-review/remove", headers=auth_headers)
+    assert r_rem.status_code == 200
+    assert r_rem.get_json()["status"] == "available"
+
+
+def test_oblivion_evals_routes(client, auth_headers, monkeypatch):
+    """Test /api/oblivion/evals* proxy routes with authentication and mock responses."""
+    class FakeEvalsBridge:
+        def request(self, method, path, data=None, content_type=None, timeout=30):
+            if path == "/api/evals/report" and method == "GET":
+                return 200, json.dumps({
+                    "period_start": "2026-11-21T00:00:00Z",
+                    "period_end": "2026-11-28T00:00:00Z",
+                    "days": 7,
+                    "total_runs": 10,
+                    "total_passed": 9,
+                    "total_failed": 1,
+                    "overall_pass_rate": 90.0,
+                    "by_model": [{"model": "groq/llama-3.3-70b", "total": 10, "passed": 9, "failed": 1, "pass_rate": 90.0}],
+                    "by_skill": [{"skill": "refactor", "total": 5, "passed": 5, "failed": 0, "pass_rate": 100.0}],
+                    "by_model_skill": [],
+                    "recent_failures": []
+                }), "application/json"
+            elif path == "/api/evals/save" and method == "POST":
+                return 200, json.dumps({
+                    "task_id": "81-failed-test-case",
+                    "task_dir": "evals/tasks/81-failed-test-case",
+                    "prompt": "Fix bug",
+                    "skill": "refactor",
+                    "model": "groq/llama-3.3-70b",
+                    "source_run_id": "20261128-120000",
+                    "created_at": "2026-11-28T12:00:00Z"
+                }), "application/json"
+            elif path == "/api/evals/failed" and method == "GET":
+                return 200, json.dumps([
+                    {
+                        "run_id": "20261128-120000",
+                        "timestamp": "2026-11-28T12:00:00Z",
+                        "model": "groq/llama-3.3-70b",
+                        "skill": "refactor",
+                        "prompt": "Fix bug",
+                        "outcome": "error",
+                        "error": "syntax error",
+                        "already_saved": False
+                    }
+                ]), "application/json"
+            elif path == "/api/evals/saved" and method == "GET":
+                return 200, json.dumps([
+                    {
+                        "task_id": "81-failed-test-case",
+                        "task_dir": "evals/tasks/81-failed-test-case",
+                        "prompt": "Fix bug",
+                        "skill": "refactor",
+                        "model": "groq/llama-3.3-70b",
+                        "source_run_id": "20261128-120000",
+                        "created_at": "2026-11-28T12:00:00Z"
+                    }
+                ]), "application/json"
+            return 404, json.dumps({"error": "not found"}), "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeEvalsBridge())
+
+    # Unauthorized calls return 403
+    assert client.get("/api/oblivion/evals/report").status_code == 403
+    assert client.post("/api/oblivion/evals/save").status_code == 403
+    assert client.get("/api/oblivion/evals/failed").status_code == 403
+    assert client.get("/api/oblivion/evals/saved").status_code == 403
+
+    # Authorized GET report
+    r_rep = client.get("/api/oblivion/evals/report", headers=auth_headers)
+    assert r_rep.status_code == 200
+    report = r_rep.get_json()
+    assert report["overall_pass_rate"] == 90.0
+    assert report["total_runs"] == 10
+
+    # Authorized POST save
+    r_save = client.post("/api/oblivion/evals/save", headers=auth_headers, json={"run_id": "20261128-120000"})
+    assert r_save.status_code == 200
+    assert r_save.get_json()["task_id"] == "81-failed-test-case"
+
+    # Authorized GET failed
+    r_failed = client.get("/api/oblivion/evals/failed", headers=auth_headers)
+    assert r_failed.status_code == 200
+    assert len(r_failed.get_json()) == 1
+
+    # Authorized GET saved
+    r_saved = client.get("/api/oblivion/evals/saved", headers=auth_headers)
+    assert r_saved.status_code == 200
+    assert len(r_saved.get_json()) == 1
+
+
 def false_or_true(val):
     return val

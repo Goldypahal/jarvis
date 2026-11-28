@@ -433,6 +433,8 @@ pub struct Config {
     pub computer_use: ComputerUseSection,
     #[serde(default)]
     pub network: NetworkSection,
+    #[serde(default)]
+    pub hooks: crate::hook::HookSettings,
 }
 
 /// `[computer_use]`: operating desktop apps (screenshot, click, type) with an app allow list.
