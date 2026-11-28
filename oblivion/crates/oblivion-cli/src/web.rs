@@ -874,6 +874,15 @@ pub fn router(state: WebState) -> Router {
             "/api/oblivion/gallery/{id}/remove",
             post(remove_gallery_item_handler),
         )
+        // Self-improvement loop: Save failed run as eval & weekly pass-rate report (Month 9)
+        .route("/api/evals/save", post(save_eval_handler))
+        .route("/api/oblivion/evals/save", post(save_eval_handler))
+        .route("/api/evals/report", get(get_eval_report_handler))
+        .route("/api/oblivion/evals/report", get(get_eval_report_handler))
+        .route("/api/evals/failed", get(list_failed_runs_handler))
+        .route("/api/oblivion/evals/failed", get(list_failed_runs_handler))
+        .route("/api/evals/saved", get(list_saved_evals_handler))
+        .route("/api/oblivion/evals/saved", get(list_saved_evals_handler))
         .with_state(state)
 }
 
@@ -3857,6 +3866,129 @@ async fn remove_gallery_item_handler(
     }
 }
 
+#[derive(Deserialize)]
+struct SaveEvalBody {
+    run_id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    skill: Option<String>,
+}
+
+async fn save_eval_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+    Json(body): Json<SaveEvalBody>,
+) -> Result<Json<crate::eval_loop::SavedEvalCase>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    let ws = std::env::current_dir().ok();
+    let evals_dir = crate::eval_loop::resolve_evals_dir(ws.as_deref(), &home);
+    let tasks_dir = evals_dir.join("tasks");
+
+    match crate::eval_loop::save_run_as_eval(
+        &traces_dir,
+        &tasks_dir,
+        &body.run_id,
+        body.name.as_deref(),
+        body.skill.as_deref(),
+    ) {
+        Ok(case) => Ok(Json(case)),
+        Err(e) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn get_eval_report_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<crate::eval_loop::WeeklyReport>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let days: u32 = q_map.get("days").and_then(|d| d.parse().ok()).unwrap_or(7);
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    let ws = std::env::current_dir().ok();
+    let evals_dir = crate::eval_loop::resolve_evals_dir(ws.as_deref(), &home);
+
+    match crate::eval_loop::generate_weekly_report(&evals_dir, &traces_dir, days) {
+        Ok(report) => Ok(Json(report)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn list_failed_runs_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<crate::eval_loop::FailedRunSummary>>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let limit: usize = q_map
+        .get("limit")
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(15);
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    let ws = std::env::current_dir().ok();
+    let evals_dir = crate::eval_loop::resolve_evals_dir(ws.as_deref(), &home);
+    let tasks_dir = evals_dir.join("tasks");
+
+    match crate::eval_loop::list_failed_runs(&traces_dir, &tasks_dir, limit) {
+        Ok(runs) => Ok(Json(runs)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn list_saved_evals_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<crate::eval_loop::SavedEvalCase>>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let home = oblivion_core::config::home_dir();
+    let ws = std::env::current_dir().ok();
+    let evals_dir = crate::eval_loop::resolve_evals_dir(ws.as_deref(), &home);
+    let tasks_dir = evals_dir.join("tasks");
+
+    match crate::eval_loop::list_saved_evals(&tasks_dir) {
+        Ok(cases) => Ok(Json(cases)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
 /// Bind 127.0.0.1:port, or any free port if that one is taken.
 pub async fn bind(port: u16) -> std::io::Result<(tokio::net::TcpListener, SocketAddr)> {
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
@@ -6689,5 +6821,135 @@ mod live {
         assert_eq!(res_rem.status(), StatusCode::OK);
         let removed: crate::gallery::GalleryItem = res_rem.json().await.unwrap();
         assert_eq!(removed.status, "available");
+    }
+
+    #[tokio::test]
+    async fn web_evals_api_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = "test-token-evals";
+        let (url, _seen) = crate::testkit::fake_server(vec![]).await;
+        let (_worker, controls, _events) = crate::testkit::worker(&url, dir.path());
+        let store = Arc::new(oblivion_store::Store::in_memory().unwrap());
+        let routing = Arc::new(std::sync::RwLock::new(
+            oblivion_core::config::RoutingSettings::default(),
+        ));
+        let bus = Arc::new(Bus::default());
+
+        let home = dir.path().join(".oblivion");
+        std::fs::create_dir_all(&home).unwrap();
+        let traces_dir = home.join("traces");
+        std::fs::create_dir_all(&traces_dir).unwrap();
+        let evals_dir = dir.path().join("evals");
+        std::fs::create_dir_all(evals_dir.join("tasks")).unwrap();
+        std::fs::create_dir_all(evals_dir.join("results")).unwrap();
+
+        // Write a test failed trace into traces_dir
+        let run_id = "20261128-150000-evaltest";
+        let trace_path = traces_dir.join(format!("{run_id}.jsonl"));
+        let mut trace_file = std::fs::File::create(&trace_path).unwrap();
+        use std::io::Write;
+        let start_entry = crate::trace::TraceEntry::Start {
+            run_id: run_id.to_string(),
+            timestamp: "2026-11-28T15:00:00Z".to_string(),
+            prompt: "Fix crash on invalid input".to_string(),
+            cwd: dir.path().display().to_string(),
+        };
+        let end_entry = crate::trace::TraceEntry::TurnEnd {
+            timestamp: "2026-11-28T15:00:03Z".to_string(),
+            duration_ms: 3000,
+            steps: 1,
+            tool_calls: 1,
+            prompt_tokens: 150,
+            completion_tokens: 30,
+            outcome: "error".to_string(),
+            error: Some("ValueError: invalid literal".to_string()),
+        };
+        writeln!(
+            trace_file,
+            "{}",
+            serde_json::to_string(&start_entry).unwrap()
+        )
+        .unwrap();
+        writeln!(trace_file, "{}", serde_json::to_string(&end_entry).unwrap()).unwrap();
+
+        // Set environment variable so resolve_evals_dir and resolve_traces_dir pick up our temp folders
+        std::env::set_var("OBLIVION_EVALS_DIR", &evals_dir);
+        std::env::set_var("OBLIVION_TRACES_DIR", &traces_dir);
+
+        let state = WebState {
+            token: token.into(),
+            controls,
+            bus,
+            store,
+            ollama: None,
+            routing,
+            config_path: Some(dir.path().join("oblivion.toml")),
+            voice_transcriber: None,
+            voice_synthesizer: None,
+            wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scheduler: None,
+            worktree_manager: None,
+        };
+
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", addr);
+
+        // 1. Unauthorized check
+        let unauth = client
+            .get(format!("{base}/api/evals/report"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Authorized get weekly report
+        let rep_res = client
+            .get(format!("{base}/api/evals/report?days=7"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rep_res.status(), StatusCode::OK);
+        let report: crate::eval_loop::WeeklyReport = rep_res.json().await.unwrap();
+        assert_eq!(report.days, 7);
+
+        // 3. Save failed run as eval
+        let save_res = client
+            .post(format!("{base}/api/evals/save"))
+            .header("x-oblivion-token", token)
+            .json(&serde_json::json!({
+                "run_id": run_id,
+                "name": "invalid-input-bug"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(save_res.status(), StatusCode::OK);
+        let saved: crate::eval_loop::SavedEvalCase = save_res.json().await.unwrap();
+        assert_eq!(saved.source_run_id, run_id);
+        assert!(saved.task_id.contains("invalid-input-bug"));
+
+        // 4. List saved evals
+        let list_res = client
+            .get(format!("{base}/api/evals/saved"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let saved_list: Vec<crate::eval_loop::SavedEvalCase> = list_res.json().await.unwrap();
+        assert_eq!(saved_list.len(), 1);
+        assert_eq!(saved_list[0].task_id, saved.task_id);
+
+        // Clean up env vars
+        std::env::remove_var("OBLIVION_EVALS_DIR");
+        std::env::remove_var("OBLIVION_TRACES_DIR");
     }
 }

@@ -109,7 +109,7 @@ Current milestone: **Month 9 — parallel agents, hooks, gallery** · Branch: `r
 - [x] Write-capable sub-agents in git worktrees with a review/merge screen — 2026-11-22, 2091d98, cargo test: 298 passed; pytest: 99 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; parallel worktree subagents, review diff/merge/reject API and CLI commands, desktop Review window verified in light and dark themes
 - [x] Hooks before/after tool calls — 2026-11-23, 2da8ff3, cargo test: 302 passed; pytest: 99 passed; clippy: 0 warnings; cargo fmt: clean; pre/post tool hooks in config, block/warn failure modes, env context, /hooks CLI commands
 - [x] Skill and connector gallery with permission preview — 2026-11-28, e37eb50, cargo test: 310 passed; pytest: 100 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; desktop gallery modal, tabs (all/skills/connectors/installed), search, permission preview breakdown, install/update/remove REST API and /gallery CLI commands verified in light and dark themes
-- [ ] One-click "save failed run as eval"; weekly pass-rate report
+- [x] One-click "save failed run as eval"; weekly pass-rate report — 2026-11-28, cargo test: 312 passed; pytest: 101 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; self-improvement loop with one-click eval saving from failed traces, weekly report per model and skill, CLI --save-eval/--eval-report and /eval commands, REST API, desktop modal and chat one-click buttons verified
 - [ ] Milestone check
 
 ## Month 10 — phone, polish, release → v2.0

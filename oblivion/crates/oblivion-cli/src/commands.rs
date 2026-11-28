@@ -107,6 +107,7 @@ pub const HELP: &str = "\
 /worktrees     alias for /review
 /hooks         show or toggle configured tool hooks (/hooks list|on|off)
 /gallery       browse and install skills & connectors (/gallery list|preview <n>|install <n>|update <n>|remove <n>)
+/eval          save a failed run or show weekly report (/eval save <run_id> | /eval report | /eval failed)
 /skills        list skills; run one with /<skill-name> [request]
 /mcp           list MCP servers and their tools
 /exit          quit";
@@ -566,6 +567,90 @@ pub async fn handle_command(
                     }
                 }
                 _ => "Unknown gallery command. Usage: /gallery [list|preview <name>|install <name>|update <name>|remove <name>]".to_string(),
+            }
+        }
+        "eval" => {
+            let home = oblivion_core::config::home_dir();
+            let traces_dir = home.join("traces");
+            let evals_dir = crate::eval_loop::resolve_evals_dir(Some(agent.tools.root()), &home);
+            let tasks_dir = evals_dir.join("tasks");
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            let subcmd = parts.first().copied().unwrap_or("report");
+
+            match subcmd {
+                "save" => {
+                    let run_id = parts.get(1).copied().unwrap_or("");
+                    if run_id.is_empty() {
+                        "Usage: /eval save <run_id> [custom_name]".to_string()
+                    } else {
+                        let custom = parts.get(2).copied();
+                        match crate::eval_loop::save_run_as_eval(&traces_dir, &tasks_dir, run_id, custom, None) {
+                            Ok(saved) => format!(
+                                "✓ Saved run '{run_id}' as eval case: {}\n  Folder: {}\n  Skill:  {}\n  Model:  {}",
+                                saved.task_id, saved.task_dir, saved.skill, saved.model
+                            ),
+                            Err(e) => format!("Failed to save eval case: {e:#}"),
+                        }
+                    }
+                }
+                "report" | "weekly" => {
+                    let days: u32 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(7);
+                    match crate::eval_loop::generate_weekly_report(&evals_dir, &traces_dir, days) {
+                        Ok(rep) => rep.format_text(),
+                        Err(e) => format!("Failed to generate eval report: {e:#}"),
+                    }
+                }
+                "failed" | "recent" => {
+                    match crate::eval_loop::list_failed_runs(&traces_dir, &tasks_dir, 10) {
+                        Ok(runs) => {
+                            if runs.is_empty() {
+                                "✓ No recent failed or undone runs found in traces.".to_string()
+                            } else {
+                                let mut lines = vec![
+                                    format!("{:<26} {:<16} {:<10} PROMPT", "RUN ID", "MODEL", "STATUS"),
+                                    "-".repeat(75),
+                                ];
+                                for r in runs {
+                                    let status = if r.already_saved { "SAVED" } else { "READY" };
+                                    let p_short: String = if r.prompt.len() > 30 {
+                                        format!("{}…", &r.prompt[..29])
+                                    } else {
+                                        r.prompt.clone()
+                                    };
+                                    lines.push(format!("{:<26} {:<16} {:<10} {}", r.run_id, r.model, status, p_short));
+                                }
+                                lines.push("\nSave any run as eval: /eval save <run_id>".to_string());
+                                lines.join("\n")
+                            }
+                        }
+                        Err(e) => format!("Failed to list failed runs: {e:#}"),
+                    }
+                }
+                "saved" | "list" => {
+                    match crate::eval_loop::list_saved_evals(&tasks_dir) {
+                        Ok(cases) => {
+                            if cases.is_empty() {
+                                "No saved eval cases yet. Use /eval save <run_id> to create one.".to_string()
+                            } else {
+                                let mut lines = vec![
+                                    format!("{:<30} {:<16} {:<18} PROMPT", "TASK ID", "SKILL", "SOURCE RUN"),
+                                    "-".repeat(75),
+                                ];
+                                for c in cases {
+                                    let p_short: String = if c.prompt.len() > 25 {
+                                        format!("{}…", &c.prompt[..24])
+                                    } else {
+                                        c.prompt.clone()
+                                    };
+                                    lines.push(format!("{:<30} {:<16} {:<18} {}", c.task_id, c.skill, c.source_run_id, p_short));
+                                }
+                                lines.join("\n")
+                            }
+                        }
+                        Err(e) => format!("Failed to list saved evals: {e:#}"),
+                    }
+                }
+                _ => "Unknown eval subcommand. Usage: /eval [report [days]|save <run_id>|failed|saved]".to_string(),
             }
         }
         "session" => format!("Session {}", agent.session.id),
@@ -1858,6 +1943,51 @@ mod tests {
             assert!(
                 txt.contains("Shell Command Execution") || txt.contains("Modify Workspace Files")
             );
+        } else {
+            panic!("expected Command::Done");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_eval_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tx, _rx) = crate::app::channels();
+        let approvals = crate::app::Approvals::new(tx);
+        let tools = oblivion_tools::ToolBox::new(
+            tmp.path(),
+            oblivion_tools::Shell::Cmd,
+            tmp.path().join(".snap"),
+        );
+        let mut a = Agent::new(
+            oblivion_providers::Router::new(vec![]),
+            tools,
+            approvals.approver(),
+            oblivion_core::ApprovalMode::Ask,
+            10,
+            "test".to_string(),
+        );
+        let skills = SkillSet::default();
+        let hub = McpHub::new(vec![]);
+        let mut sink = |_e: AgentEvent| {};
+
+        // 1. /eval report generates text report
+        let res = handle_command(&mut a, &skills, &hub, None, "eval report", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("WEEKLY PASS-RATE & QUALITY REPORT"));
+            assert!(txt.contains("PASS RATE PER MODEL"));
+            assert!(txt.contains("PASS RATE PER SKILL"));
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 2. /eval failed returns recent failed runs list
+        let res = handle_command(&mut a, &skills, &hub, None, "eval failed", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("No recent failed") || txt.contains("RUN ID"));
         } else {
             panic!("expected Command::Done");
         }

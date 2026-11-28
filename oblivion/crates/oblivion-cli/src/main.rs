@@ -4,6 +4,7 @@ mod app;
 pub mod autostart;
 mod commands;
 pub mod connectors;
+pub mod eval_loop;
 pub mod gallery;
 mod keys;
 pub mod schedule_runner;
@@ -154,6 +155,14 @@ struct Cli {
     /// Print a run's trace log (JSON lines) by run id, then exit. Use "list" to show traces.
     #[arg(long, value_name = "ID")]
     trace: Option<String>,
+
+    /// Save a failed or undone run as an eval case by run id, then exit.
+    #[arg(long, value_name = "RUN_ID")]
+    save_eval: Option<String>,
+
+    /// Print the weekly pass-rate and quality report across models and skills, then exit.
+    #[arg(long)]
+    eval_report: bool,
 }
 
 mod style {
@@ -412,6 +421,28 @@ async fn run() -> Result<()> {
 
     if let Some(id) = &cli.trace {
         return trace::print_trace(&traces_dir, id);
+    }
+
+    let cwd_buf = cli.cwd.clone().or_else(|| std::env::current_dir().ok());
+    if let Some(id) = &cli.save_eval {
+        let evals_dir = eval_loop::resolve_evals_dir(cwd_buf.as_deref(), &home);
+        let tasks_dir = evals_dir.join("tasks");
+        let case = eval_loop::save_run_as_eval(&traces_dir, &tasks_dir, id, None, None)?;
+        println!(
+            "{GREEN}✓ Saved run '{id}' as eval case:{RESET} {}",
+            case.task_id
+        );
+        println!("  Folder: {}", case.task_dir);
+        println!("  Skill:  {}", case.skill);
+        println!("  Model:  {}", case.model);
+        return Ok(());
+    }
+
+    if cli.eval_report {
+        let evals_dir = eval_loop::resolve_evals_dir(cwd_buf.as_deref(), &home);
+        let report = eval_loop::generate_weekly_report(&evals_dir, &traces_dir, 7)?;
+        print!("{}", report.format_text());
+        return Ok(());
     }
 
     if cli.init {

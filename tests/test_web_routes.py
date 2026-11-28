@@ -1015,5 +1015,91 @@ def test_oblivion_gallery_routes(client, auth_headers, monkeypatch):
     assert r_rem.get_json()["status"] == "available"
 
 
+def test_oblivion_evals_routes(client, auth_headers, monkeypatch):
+    """Test /api/oblivion/evals* proxy routes with authentication and mock responses."""
+    class FakeEvalsBridge:
+        def request(self, method, path, data=None, content_type=None, timeout=30):
+            if path == "/api/evals/report" and method == "GET":
+                return 200, json.dumps({
+                    "period_start": "2026-11-21T00:00:00Z",
+                    "period_end": "2026-11-28T00:00:00Z",
+                    "days": 7,
+                    "total_runs": 10,
+                    "total_passed": 9,
+                    "total_failed": 1,
+                    "overall_pass_rate": 90.0,
+                    "by_model": [{"model": "groq/llama-3.3-70b", "total": 10, "passed": 9, "failed": 1, "pass_rate": 90.0}],
+                    "by_skill": [{"skill": "refactor", "total": 5, "passed": 5, "failed": 0, "pass_rate": 100.0}],
+                    "by_model_skill": [],
+                    "recent_failures": []
+                }), "application/json"
+            elif path == "/api/evals/save" and method == "POST":
+                return 200, json.dumps({
+                    "task_id": "81-failed-test-case",
+                    "task_dir": "evals/tasks/81-failed-test-case",
+                    "prompt": "Fix bug",
+                    "skill": "refactor",
+                    "model": "groq/llama-3.3-70b",
+                    "source_run_id": "20261128-120000",
+                    "created_at": "2026-11-28T12:00:00Z"
+                }), "application/json"
+            elif path == "/api/evals/failed" and method == "GET":
+                return 200, json.dumps([
+                    {
+                        "run_id": "20261128-120000",
+                        "timestamp": "2026-11-28T12:00:00Z",
+                        "model": "groq/llama-3.3-70b",
+                        "skill": "refactor",
+                        "prompt": "Fix bug",
+                        "outcome": "error",
+                        "error": "syntax error",
+                        "already_saved": False
+                    }
+                ]), "application/json"
+            elif path == "/api/evals/saved" and method == "GET":
+                return 200, json.dumps([
+                    {
+                        "task_id": "81-failed-test-case",
+                        "task_dir": "evals/tasks/81-failed-test-case",
+                        "prompt": "Fix bug",
+                        "skill": "refactor",
+                        "model": "groq/llama-3.3-70b",
+                        "source_run_id": "20261128-120000",
+                        "created_at": "2026-11-28T12:00:00Z"
+                    }
+                ]), "application/json"
+            return 404, json.dumps({"error": "not found"}), "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeEvalsBridge())
+
+    # Unauthorized calls return 403
+    assert client.get("/api/oblivion/evals/report").status_code == 403
+    assert client.post("/api/oblivion/evals/save").status_code == 403
+    assert client.get("/api/oblivion/evals/failed").status_code == 403
+    assert client.get("/api/oblivion/evals/saved").status_code == 403
+
+    # Authorized GET report
+    r_rep = client.get("/api/oblivion/evals/report", headers=auth_headers)
+    assert r_rep.status_code == 200
+    report = r_rep.get_json()
+    assert report["overall_pass_rate"] == 90.0
+    assert report["total_runs"] == 10
+
+    # Authorized POST save
+    r_save = client.post("/api/oblivion/evals/save", headers=auth_headers, json={"run_id": "20261128-120000"})
+    assert r_save.status_code == 200
+    assert r_save.get_json()["task_id"] == "81-failed-test-case"
+
+    # Authorized GET failed
+    r_failed = client.get("/api/oblivion/evals/failed", headers=auth_headers)
+    assert r_failed.status_code == 200
+    assert len(r_failed.get_json()) == 1
+
+    # Authorized GET saved
+    r_saved = client.get("/api/oblivion/evals/saved", headers=auth_headers)
+    assert r_saved.status_code == 200
+    assert len(r_saved.get_json()) == 1
+
+
 def false_or_true(val):
     return val

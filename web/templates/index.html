@@ -349,6 +349,9 @@
                         <div class="app-icon review-dock-icon"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="ic-review-dock" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#8b5cf6"/><stop offset="100%" stop-color="#6d28d9"/></linearGradient></defs><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#ic-review-dock)"/><circle cx="36" cy="30" r="8" fill="#fff"/><circle cx="36" cy="70" r="8" fill="#fff"/><circle cx="68" cy="50" r="8" fill="#fff"/><path d="M36 38v24M36 40c0 15 32 10 32 10" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#os-shine)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="1"/></svg></div>
                         <span class="dock-badge" id="dock-review-badge" style="display: none;">0</span>
                     </button>
+                    <button class="dock-app-btn" id="open-evals-dock-btn" data-action="evals" data-label="Evals" aria-label="Quality &amp; Pass-Rate Analytics">
+                        <div class="app-icon evals-dock-icon"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="ic-eval-dock" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#06b6d4"/><stop offset="100%" stop-color="#0e7490"/></linearGradient></defs><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#ic-eval-dock)"/><path d="M28 66l12-16 12 8 18-24" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="28" cy="66" r="4.5" fill="#fff"/><circle cx="40" cy="50" r="4.5" fill="#fff"/><circle cx="52" cy="58" r="4.5" fill="#fff"/><circle cx="70" cy="34" r="4.5" fill="#fff"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#os-shine)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="1"/></svg></div>
+                    </button>
                     <span class="dock-divider" aria-hidden="true"></span>
                     <button class="dock-app-btn chat-dock-btn active" id="open-chat-dock-btn" data-label="Oblivion" aria-label="Oblivion">
                         <div class="app-icon chat-icon"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#ic-orb-bg)"/><circle cx="50" cy="50" r="31" fill="url(#ic-orb)"/><circle cx="50" cy="50" r="31" fill="url(#ic-orb-glow)"/><ellipse cx="40" cy="36" rx="14" ry="8" fill="#fff" fill-opacity=".45" transform="rotate(-25 40 36)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#os-shine)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="1"/></svg></div>
@@ -1310,6 +1313,37 @@
     </div>
 
     <!-- ==========================================================================
+         5m. Weekly Pass-Rate & Eval Report Modal (#evalReportModal) (Month 9)
+         ========================================================================== -->
+    <div id="evalReportModal" class="split-modal-overlay">
+        <div class="split-window-frame eval-report-window-frame">
+            <div class="split-frame-header">
+                <div class="traffic-lights">
+                    <button class="tl tl-close" id="close-eval-report-modal-btn" title="Close"></button>
+                    <button class="tl tl-min" title="Minimize"></button>
+                    <button class="tl tl-max" title="Zoom"></button>
+                </div>
+                <div class="split-frame-title">Weekly Pass-Rate &amp; Quality Report</div>
+                <div class="schedules-header-actions">
+                    <button id="eval-report-refresh-btn" class="mem-btn" type="button">↻ Refresh</button>
+                </div>
+            </div>
+            <div class="eval-report-window-body">
+                <div class="eval-header-banner">
+                    <div class="banner-icon">📊</div>
+                    <div class="banner-text">
+                        <div class="banner-title">Agent Quality &amp; Pass-Rate Analytics</div>
+                        <div class="banner-sub">Self-improvement loop: review model and skill pass rates, inspect recent failures, and save failed runs as reproducible eval cases with one click.</div>
+                    </div>
+                </div>
+                <div id="eval-report-content" class="eval-report-content">
+                    <!-- Populated dynamically by evals.js -->
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================================================
          6. Oblivion panel (slides in from the right; see static/js/oblivion.js)
          ========================================================================== -->
     <aside id="ob-panel" class="ob-panel" aria-label="Oblivion assistant" aria-hidden="true">
@@ -1369,5 +1403,6 @@
     <script src="/static/js/connectors.js"></script>
     <script src="/static/js/review.js"></script>
     <script src="/static/js/gallery.js"></script>
+    <script src="/static/js/evals.js"></script>
 </body>
 </html>

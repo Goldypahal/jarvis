@@ -84,6 +84,8 @@ pub enum UiEvent {
         /// "done", "cancelled" or "error"
         outcome: String,
         error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trace_id: Option<String>,
     },
     /// The agent wants to do something that needs the user's OK.
     Approval {
@@ -718,6 +720,7 @@ impl Worker {
         } else {
             result
         };
+        let run_id = tracer.as_ref().map(|t| t.run_id.clone());
         let end = match result {
             None => {
                 if let Some(t) = &tracer {
@@ -732,6 +735,7 @@ impl Worker {
                     completion_tokens: 0,
                     outcome: "cancelled".into(),
                     error: None,
+                    trace_id: run_id,
                 }
             }
             Some(Err(e)) => {
@@ -746,6 +750,7 @@ impl Worker {
                     completion_tokens: 0,
                     outcome: "error".into(),
                     error: Some(err_msg),
+                    trace_id: run_id,
                 }
             }
             Some(Ok(s)) => {
@@ -766,6 +771,7 @@ impl Worker {
                     completion_tokens: s.usage.completion_tokens,
                     outcome: "done".into(),
                     error: None,
+                    trace_id: run_id,
                 }
             }
         };

@@ -30,6 +30,7 @@
         approvals: "approvalsModal",
         connectors: "connectorsModal",
         review: "reviewModal",
+        evals: "evalReportModal",
     };
 
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -106,7 +107,7 @@
                 bounce(b);
             }, true);
         });
-        const watched = ["memoryModal", "sessionsModal", "modelsModal", "filesModal", "splitModal", "ob-panel", "schedulesModal", "approvalsModal", "connectorsModal", "reviewModal", "galleryModal"]
+        const watched = ["memoryModal", "sessionsModal", "modelsModal", "filesModal", "splitModal", "ob-panel", "schedulesModal", "approvalsModal", "connectorsModal", "reviewModal", "galleryModal", "evalReportModal"]
             .map($)
             .filter(Boolean);
         const obs = new MutationObserver(refreshDots);

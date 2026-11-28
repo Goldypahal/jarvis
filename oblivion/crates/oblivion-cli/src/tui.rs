@@ -232,6 +232,7 @@ impl Model {
                 completion_tokens,
                 outcome,
                 error,
+                ..
             } => {
                 self.close_bot();
                 for item in &mut self.items {
@@ -1181,6 +1182,7 @@ mod tests {
             completion_tokens: 80,
             outcome: "done".into(),
             error: None,
+            trace_id: None,
         });
         assert!(matches!(m.items.last(), Some(Item::End(t, _)) if t.contains("2 step(s)")));
     }

@@ -622,9 +622,24 @@
                 const t = e.outcome === "cancelled" ? "Stopped. Changes so far are kept; “Undo last changes” reverts them."
                     : e.outcome === "error" ? (e.error || "Something went wrong")
                     : `${e.steps} step${e.steps === 1 ? "" : "s"} · ${e.tool_calls} action${e.tool_calls === 1 ? "" : "s"}` + (e.prompt_tokens + e.completion_tokens ? ` · ${fmtK(e.prompt_tokens + e.completion_tokens)} tokens` : "");
-                add(el("div", "ob-end" + (e.outcome === "error" ? " err" : ""), esc(t)));
+                const endDiv = el("div", "ob-end" + (e.outcome === "error" ? " err" : ""), esc(t));
+                if ((e.outcome === "error" || e.outcome === "cancelled") && e.trace_id) {
+                    const saveBtn = el("button", "save-eval-inline-btn", "⚡ Save Failed Run as Eval");
+                    saveBtn.type = "button";
+                    saveBtn.onclick = () => {
+                        if (window.saveRunAsEval) {
+                            window.saveRunAsEval(e.trace_id, saveBtn);
+                        }
+                    };
+                    endDiv.appendChild(saveBtn);
+                }
+                add(endDiv);
                 if (splitChat) {
-                    const endBubble = el("div", "msg-bubble jarvis-msg", `<div class="msg-author">Oblivion Core</div><div class="msg-text" style="color: ${e.outcome === "error" ? "#f87171" : "rgba(255,255,255,0.7)"}">${esc(t)}</div>`);
+                    let btnHtml = "";
+                    if ((e.outcome === "error" || e.outcome === "cancelled") && e.trace_id) {
+                        btnHtml = `<button class="save-eval-inline-btn" type="button" onclick="if(window.saveRunAsEval) window.saveRunAsEval('${esc(e.trace_id)}', this)">⚡ Save as Eval Case</button>`;
+                    }
+                    const endBubble = el("div", "msg-bubble jarvis-msg", `<div class="msg-author">Oblivion Core</div><div class="msg-text" style="color: ${e.outcome === "error" ? "#f87171" : "rgba(255,255,255,0.7)"}">${esc(t)}${btnHtml}</div>`);
                     splitChat.appendChild(endBubble);
                     splitChat.scrollTop = splitChat.scrollHeight;
                 }

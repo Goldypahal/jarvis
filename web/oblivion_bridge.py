@@ -1300,6 +1300,57 @@ def register(app, bridge=None, allowed_port=None, token=None):
         code, text, ct = b.request("POST", path)
         return Response(text, status=code, mimetype=ct)
 
+    # ---------- evals & quality loop (Month 9) ----------
+
+    @app.route("/api/oblivion/evals/report", methods=["GET"])
+    @app.route("/api/evals/report", methods=["GET"])
+    def oblivion_evals_report():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = "/api/evals/report"
+        q = request.query_string.decode("utf-8")
+        if q:
+            path = f"{path}?{q}"
+        code, text, ct = b.request("GET", path)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/evals/save", methods=["POST"])
+    @app.route("/api/evals/save", methods=["POST"])
+    def oblivion_evals_save():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        body = request.get_data() or b"{}"
+        code, text, ct = b.request("POST", "/api/evals/save", data=body, content_type=request.content_type or "application/json")
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/evals/failed", methods=["GET"])
+    @app.route("/api/evals/failed", methods=["GET"])
+    def oblivion_evals_failed():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = "/api/evals/failed"
+        q = request.query_string.decode("utf-8")
+        if q:
+            path = f"{path}?{q}"
+        code, text, ct = b.request("GET", path)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/evals/saved", methods=["GET"])
+    @app.route("/api/evals/saved", methods=["GET"])
+    def oblivion_evals_saved():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("GET", "/api/evals/saved")
+        return Response(text, status=code, mimetype=ct)
+
     return bridge
 
 

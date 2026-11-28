@@ -3923,6 +3923,352 @@ body[data-theme="black"] .perm-preview-footer {
     transform: translateY(0);
 }
 
+/* ==========================================================================
+   Month 9: Weekly Pass-Rate & Quality Report Modal (#evalReportModal)
+   ========================================================================== */
+.eval-report-window-frame {
+    width: 900px;
+    max-width: 95vw;
+    height: 720px;
+    max-height: 90vh;
+}
+
+.eval-report-window-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    overflow: hidden;
+    background: var(--ob-card-bg, #ffffff);
+}
+
+body[data-theme="black"] .eval-report-window-body {
+    background: #090d16;
+}
+
+.eval-header-banner {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 16px 24px;
+    background: linear-gradient(135deg, rgba(6, 182, 212, 0.08), rgba(14, 116, 144, 0.04));
+    border-bottom: 1px solid rgba(6, 182, 212, 0.15);
+}
+
+.eval-report-content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+}
+
+/* Top Metric Cards */
+.eval-metrics-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+}
+
+.eval-metric-card {
+    background: rgba(0, 0, 0, 0.02);
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 12px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+body[data-theme="black"] .eval-metric-card {
+    background: rgba(255, 255, 255, 0.03);
+    border-color: rgba(255, 255, 255, 0.08);
+}
+
+.eval-metric-card .metric-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ob-text-muted, #64748b);
+}
+
+.eval-metric-card .metric-value-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+}
+
+.eval-metric-card .metric-large-num {
+    font-size: 26px;
+    font-weight: 750;
+    letter-spacing: -0.02em;
+}
+
+.eval-metric-card .metric-large-num.rate-high {
+    color: #10b981;
+}
+
+.eval-metric-card .metric-large-num.rate-med {
+    color: #f59e0b;
+}
+
+.eval-metric-card .metric-large-num.rate-low {
+    color: #ef4444;
+}
+
+.metric-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 6px;
+}
+
+.metric-badge.rate-high {
+    background: rgba(16, 185, 129, 0.12);
+    color: #10b981;
+}
+
+.metric-badge.rate-med {
+    background: rgba(245, 158, 11, 0.12);
+    color: #f59e0b;
+}
+
+.metric-badge.rate-low {
+    background: rgba(239, 68, 68, 0.12);
+    color: #ef4444;
+}
+
+.eval-metric-card .metric-sub {
+    font-size: 11.5px;
+    color: var(--ob-text-muted, #64748b);
+}
+
+/* Eval Section & Tables */
+.eval-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.eval-section-header {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.eval-section-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ob-text-main, #0f172a);
+}
+
+body[data-theme="black"] .eval-section-title {
+    color: #f8fafc;
+}
+
+.eval-section-desc {
+    font-size: 11.5px;
+    color: var(--ob-text-muted, #64748b);
+}
+
+.eval-table-wrap {
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--ob-card-bg, #ffffff);
+}
+
+body[data-theme="black"] .eval-table-wrap {
+    background: rgba(255, 255, 255, 0.02);
+    border-color: rgba(255, 255, 255, 0.08);
+}
+
+.eval-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    text-align: left;
+}
+
+.eval-table th {
+    background: rgba(0, 0, 0, 0.03);
+    padding: 10px 14px;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--ob-text-muted, #64748b);
+    border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+body[data-theme="black"] .eval-table th {
+    background: rgba(255, 255, 255, 0.04);
+    border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+.eval-table td {
+    padding: 10px 14px;
+    border-bottom: 1px solid rgba(0, 0, 0, 0.04);
+    color: var(--ob-text-main, #1e293b);
+}
+
+body[data-theme="black"] .eval-table td {
+    border-bottom-color: rgba(255, 255, 255, 0.04);
+    color: #e2e8f0;
+}
+
+.eval-table tr:last-child td {
+    border-bottom: none;
+}
+
+.eval-col-name {
+    font-weight: 600;
+}
+
+.pass-rate-pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 12px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.pass-rate-pill.rate-high {
+    background: rgba(16, 185, 129, 0.12);
+    color: #10b981;
+}
+
+.pass-rate-pill.rate-med {
+    background: rgba(245, 158, 11, 0.12);
+    color: #f59e0b;
+}
+
+.pass-rate-pill.rate-low {
+    background: rgba(239, 68, 68, 0.12);
+    color: #ef4444;
+}
+
+/* Recent Failures List */
+.eval-failures-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.eval-failure-card {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 14px 18px;
+    background: rgba(239, 68, 68, 0.03);
+    border: 1px solid rgba(239, 68, 68, 0.15);
+    border-radius: 10px;
+    gap: 16px;
+}
+
+body[data-theme="black"] .eval-failure-card {
+    background: rgba(239, 68, 68, 0.05);
+    border-color: rgba(239, 68, 68, 0.2);
+}
+
+.failure-card-main {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    flex: 1;
+}
+
+.failure-card-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.failure-run-id {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--ob-text-main, #0f172a);
+}
+
+body[data-theme="black"] .failure-run-id {
+    color: #f8fafc;
+}
+
+.failure-skill-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    background: rgba(6, 182, 212, 0.12);
+    color: #06b6d4;
+    border-radius: 4px;
+}
+
+.failure-model-tag {
+    font-size: 10.5px;
+    color: var(--ob-text-muted, #64748b);
+}
+
+.failure-prompt {
+    font-size: 12.5px;
+    font-style: italic;
+    color: var(--ob-text-main, #334155);
+}
+
+body[data-theme="black"] .failure-prompt {
+    color: #cbd5e1;
+}
+
+.failure-error {
+    font-size: 11.5px;
+    color: #ef4444;
+}
+
+.save-eval-btn {
+    padding: 7px 14px;
+    font-size: 12px;
+    font-weight: 650;
+    border-radius: 8px;
+    border: 1px solid rgba(6, 182, 212, 0.3);
+    background: rgba(6, 182, 212, 0.12);
+    color: #0891b2;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+}
+
+.save-eval-btn:hover:not(:disabled) {
+    background: #06b6d4;
+    color: #fff;
+}
+
+.save-eval-btn.saved {
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.3);
+    color: #10b981;
+    cursor: default;
+}
+
+.save-eval-inline-btn {
+    display: inline-block;
+    margin-top: 6px;
+    margin-left: 8px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 650;
+    border-radius: 6px;
+    border: 1px solid rgba(6, 182, 212, 0.4);
+    background: rgba(6, 182, 212, 0.15);
+    color: #0891b2;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.save-eval-inline-btn:hover {
+    background: #06b6d4;
+    color: #fff;
+}
+
 
 
 
