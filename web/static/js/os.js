@@ -32,6 +32,7 @@
         review: "reviewModal",
         evals: "evalReportModal",
         phone: "phonePairModal",
+        traces: "traceViewerModal",
     };
 
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;

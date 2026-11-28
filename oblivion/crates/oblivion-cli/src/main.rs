@@ -157,6 +157,10 @@ struct Cli {
     #[arg(long, value_name = "ID")]
     trace: Option<String>,
 
+    /// Replay a run trace step by step, then exit.
+    #[arg(long, value_name = "RUN_ID")]
+    trace_replay: Option<String>,
+
     /// Save a failed or undone run as an eval case by run id, then exit.
     #[arg(long, value_name = "RUN_ID")]
     save_eval: Option<String>,
@@ -424,7 +428,14 @@ async fn run() -> Result<()> {
     let sessions_dir = home.join("sessions");
     let traces_dir = home.join("traces");
 
+    if let Some(id) = &cli.trace_replay {
+        return trace::replay_trace_terminal(&traces_dir, id);
+    }
+
     if let Some(id) = &cli.trace {
+        if let Some(target) = id.strip_prefix("replay ") {
+            return trace::replay_trace_terminal(&traces_dir, target.trim());
+        }
         return trace::print_trace(&traces_dir, id);
     }
 

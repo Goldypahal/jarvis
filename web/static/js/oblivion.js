@@ -623,6 +623,17 @@
                     : e.outcome === "error" ? (e.error || "Something went wrong")
                     : `${e.steps} step${e.steps === 1 ? "" : "s"} · ${e.tool_calls} action${e.tool_calls === 1 ? "" : "s"}` + (e.prompt_tokens + e.completion_tokens ? ` · ${fmtK(e.prompt_tokens + e.completion_tokens)} tokens` : "");
                 const endDiv = el("div", "ob-end" + (e.outcome === "error" ? " err" : ""), esc(t));
+                if (e.trace_id) {
+                    const replayBtn = el("button", "replay-trace-inline-btn", "⏮ Replay Trace");
+                    replayBtn.type = "button";
+                    replayBtn.title = "Replay this run step by step in Trace Viewer";
+                    replayBtn.onclick = () => {
+                        if (window.openTraceViewer) {
+                            window.openTraceViewer(e.trace_id);
+                        }
+                    };
+                    endDiv.appendChild(replayBtn);
+                }
                 if ((e.outcome === "error" || e.outcome === "cancelled") && e.trace_id) {
                     const saveBtn = el("button", "save-eval-inline-btn", "⚡ Save Failed Run as Eval");
                     saveBtn.type = "button";
@@ -636,8 +647,11 @@
                 add(endDiv);
                 if (splitChat) {
                     let btnHtml = "";
+                    if (e.trace_id) {
+                        btnHtml += `<button class="replay-trace-inline-btn" type="button" title="Replay this run step by step in Trace Viewer" onclick="if(window.openTraceViewer) window.openTraceViewer('${esc(e.trace_id)}')">⏮ Replay Trace</button>`;
+                    }
                     if ((e.outcome === "error" || e.outcome === "cancelled") && e.trace_id) {
-                        btnHtml = `<button class="save-eval-inline-btn" type="button" onclick="if(window.saveRunAsEval) window.saveRunAsEval('${esc(e.trace_id)}', this)">⚡ Save as Eval Case</button>`;
+                        btnHtml += `<button class="save-eval-inline-btn" type="button" onclick="if(window.saveRunAsEval) window.saveRunAsEval('${esc(e.trace_id)}', this)">⚡ Save as Eval Case</button>`;
                     }
                     const endBubble = el("div", "msg-bubble jarvis-msg", `<div class="msg-author">Oblivion Core</div><div class="msg-text" style="color: ${e.outcome === "error" ? "#f87171" : "rgba(255,255,255,0.7)"}">${esc(t)}${btnHtml}</div>`);
                     splitChat.appendChild(endBubble);

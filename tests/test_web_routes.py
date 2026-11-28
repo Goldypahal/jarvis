@@ -1152,5 +1152,98 @@ def test_oblivion_phone_routes(client, auth_headers, monkeypatch):
     assert r_unpair.get_json()["success"] is True
 
 
+def test_oblivion_trace_routes(client, auth_headers, monkeypatch):
+    """Traces & replay routes require auth and forward correctly."""
+    calls = []
+
+    class FakeTraceBridge:
+        def request(self, method, path, data=None, params=None, headers=None, content_type=None):
+            calls.append((method, path))
+            if path == "/api/traces" and method == "GET":
+                return 200, json.dumps([{
+                    "run_id": "trace-12345",
+                    "prompt": "Inspect codebase",
+                    "timestamp": "2026-11-28T12:00:00Z",
+                    "duration_ms": 1500,
+                    "total_steps": 3,
+                    "tool_calls_count": 1,
+                    "outcome": "done",
+                    "model": "groq/llama-3.3-70b",
+                    "file_size": 1024
+                }]), "application/json"
+            elif path == "/api/traces/trace-12345" and method == "GET":
+                return 200, json.dumps({
+                    "run_id": "trace-12345",
+                    "prompt": "Inspect codebase",
+                    "cwd": "d:/Jarvis",
+                    "started_at": "2026-11-28T12:00:00Z",
+                    "duration_ms": 1500,
+                    "outcome": "done",
+                    "total_steps": 3,
+                    "tool_calls_count": 1,
+                    "prompt_tokens": 100,
+                    "completion_tokens": 50,
+                    "steps": [
+                        {
+                            "index": 0,
+                            "timestamp": "2026-11-28T12:00:00Z",
+                            "offset_ms": 0,
+                            "step_type": "start",
+                            "title": "User Prompt",
+                            "summary": "Inspect codebase",
+                            "is_error": False
+                        },
+                        {
+                            "index": 1,
+                            "timestamp": "2026-11-28T12:00:01Z",
+                            "offset_ms": 500,
+                            "step_type": "tool",
+                            "title": "Tool: read_file",
+                            "summary": "Read file README.md (20ms)",
+                            "tool_name": "read_file",
+                            "tool_args": "README.md",
+                            "tool_output": "# Title",
+                            "is_error": False
+                        },
+                        {
+                            "index": 2,
+                            "timestamp": "2026-11-28T12:00:02Z",
+                            "offset_ms": 1500,
+                            "step_type": "turn_end",
+                            "title": "Turn Finished: done",
+                            "summary": "Completed successfully",
+                            "is_error": False
+                        }
+                    ]
+                }), "application/json"
+            return 404, json.dumps({"error": "not found"}), "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeTraceBridge())
+
+    # Unauthorized calls return 403
+    assert client.get("/api/oblivion/traces").status_code == 403
+    assert client.get("/api/oblivion/traces/trace-12345").status_code == 403
+
+    # Authorized GET /api/oblivion/traces
+    r_list = client.get("/api/oblivion/traces", headers=auth_headers)
+    assert r_list.status_code == 200
+    summaries = r_list.get_json()
+    assert len(summaries) == 1
+    assert summaries[0]["run_id"] == "trace-12345"
+
+    # Authorized GET /api/oblivion/traces/<id>
+    r_detail = client.get("/api/oblivion/traces/trace-12345", headers=auth_headers)
+    assert r_detail.status_code == 200
+    run = r_detail.get_json()
+    assert run["run_id"] == "trace-12345"
+    assert run["total_steps"] == 3
+    assert run["steps"][1]["tool_name"] == "read_file"
+
+    # Test alias /api/traces
+    r_alias = client.get("/api/traces", headers=auth_headers)
+    assert r_alias.status_code == 200
+    assert len(r_alias.get_json()) == 1
+
+
 def false_or_true(val):
     return val

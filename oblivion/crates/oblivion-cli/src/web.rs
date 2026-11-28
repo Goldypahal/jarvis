@@ -910,6 +910,24 @@ pub fn router(state: WebState) -> Router {
         .route("/api/oblivion/phone/status", get(phone_status_handler))
         .route("/api/phone/unpair", post(phone_unpair_handler))
         .route("/api/oblivion/phone/unpair", post(phone_unpair_handler))
+        // Trace viewer & step-by-step replay (Month 10)
+        .route("/api/traces", get(list_traces_handler))
+        .route("/api/oblivion/traces", get(list_traces_handler))
+        .route("/api/traces/{id}", get(get_trace_run_handler))
+        .route("/api/oblivion/traces/{id}", get(get_trace_run_handler))
+        .route(
+            "/api/traces/{id}/step/{step_idx}",
+            get(get_trace_step_handler),
+        )
+        .route(
+            "/api/oblivion/traces/{id}/step/{step_idx}",
+            get(get_trace_step_handler),
+        )
+        .route("/api/traces/{id}/replay", get(replay_trace_sse_handler))
+        .route(
+            "/api/oblivion/traces/{id}/replay",
+            get(replay_trace_sse_handler),
+        )
         .with_state(state)
 }
 
@@ -4154,6 +4172,153 @@ async fn phone_unpair_handler(
     }
 }
 
+// =========================================================================
+// Trace Viewer & Step-by-Step Replay Handlers (Month 10)
+// =========================================================================
+
+async fn list_traces_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<crate::trace::TraceSummary>>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let limit: usize = q_map
+        .get("limit")
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(25);
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    match crate::trace::list_trace_summaries(&traces_dir, limit) {
+        Ok(summaries) => Ok(Json(summaries)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn get_trace_run_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<crate::trace::TraceRun>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    match crate::trace::load_trace_run(&traces_dir, &id) {
+        Ok(run) => Ok(Json(run)),
+        Err(e) => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn get_trace_step_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Path((id, step_idx)): Path<(String, usize)>,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<crate::trace::TraceStep>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    let run = match crate::trace::load_trace_run(&traces_dir, &id) {
+        Ok(r) => r,
+        Err(e) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": e.to_string()})),
+            ))
+        }
+    };
+    if let Some(step) = run.steps.into_iter().find(|s| s.index == step_idx) {
+        Ok(Json(step))
+    } else {
+        Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": format!("Step {step_idx} not found")})),
+        ))
+    }
+}
+
+async fn replay_trace_sse_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Sse<impl Stream<Item = std::result::Result<Event, std::convert::Infallible>>>, StatusCode>
+{
+    if !st.authorized(&headers, &q_map) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let delay_ms = q_map
+        .get("delay_ms")
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(100u64)
+        .clamp(10, 2000);
+    let home = oblivion_core::config::home_dir();
+    let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+    let run = match crate::trace::load_trace_run(&traces_dir, &id) {
+        Ok(r) => r,
+        Err(_) => return Err(StatusCode::NOT_FOUND),
+    };
+
+    let steps = run.steps;
+    let total = steps.len();
+    let run_id = run.run_id;
+    let outcome = run.outcome;
+
+    let stream = stream::unfold((steps.into_iter(), 0usize), move |(mut iter, cur_idx)| {
+        let r_id = run_id.clone();
+        let out = outcome.clone();
+        async move {
+            if cur_idx > 0 {
+                tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
+            }
+            if let Some(step) = iter.next() {
+                let payload = serde_json::json!({
+                    "type": "step",
+                    "step": step,
+                    "current": cur_idx + 1,
+                    "total": total,
+                });
+                let ev = Event::default().event("step").data(payload.to_string());
+                Some((Ok(ev), (iter, cur_idx + 1)))
+            } else if cur_idx == total {
+                let payload = serde_json::json!({
+                    "type": "done",
+                    "run_id": r_id,
+                    "outcome": out,
+                    "total_steps": total,
+                });
+                let ev = Event::default().event("done").data(payload.to_string());
+                Some((Ok(ev), (iter, cur_idx + 1)))
+            } else {
+                None
+            }
+        }
+    });
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
 /// Bind 127.0.0.1:port, or any free port if that one is taken.
 pub async fn bind(port: u16) -> std::io::Result<(tokio::net::TcpListener, SocketAddr)> {
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
@@ -7263,5 +7428,122 @@ mod live {
             .await
             .unwrap();
         assert_eq!(fail_res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_trace_viewer_api_and_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let traces_dir = dir.path().join("traces");
+        std::fs::create_dir_all(&traces_dir).unwrap();
+        std::env::set_var("OBLIVION_TRACES_DIR", &traces_dir);
+
+        let tracer =
+            crate::trace::Tracer::start(&traces_dir, "Test Trace Replay Flow", dir.path()).unwrap();
+        let run_id = tracer.run_id.clone();
+        tracer.record_model("groq/llama-3.3-70b");
+        tracer.record_tool_start("read_file", "Read Cargo.toml", "Cargo.toml");
+        tracer.record_tool_end("read_file", "[workspace]", false);
+        tracer.finish(2, 1, 120, 60, "done", None);
+
+        let store = Arc::new(oblivion_store::Store::in_memory().unwrap());
+        let (url, _seen) = crate::testkit::fake_server(vec![]).await;
+        let (_worker, controls, _events) = crate::testkit::worker(&url, dir.path());
+        let bus = Arc::new(Bus::default());
+        let token = "desktop-secret-token";
+        let routing = Arc::new(std::sync::RwLock::new(
+            oblivion_core::config::RoutingSettings::default(),
+        ));
+
+        let state = WebState {
+            token: token.into(),
+            controls,
+            bus,
+            store: store.clone(),
+            ollama: None,
+            routing,
+            config_path: Some(dir.path().join("oblivion.toml")),
+            voice_transcriber: None,
+            voice_synthesizer: None,
+            wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scheduler: None,
+            worktree_manager: None,
+            phone_manager: None,
+        };
+
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", addr);
+
+        // 1. Unauthorized request
+        let unauth = client
+            .get(format!("{base}/api/traces"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Authorized list traces
+        let list_res = client
+            .get(format!("{base}/api/traces?limit=10"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let summaries: Vec<crate::trace::TraceSummary> = list_res.json().await.unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].run_id, run_id);
+        assert_eq!(summaries[0].prompt, "Test Trace Replay Flow");
+        assert_eq!(summaries[0].outcome, "done");
+
+        // 3. Authorized get full trace run
+        let run_res = client
+            .get(format!("{base}/api/traces/{run_id}"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(run_res.status(), StatusCode::OK);
+        let run: crate::trace::TraceRun = run_res.json().await.unwrap();
+        assert_eq!(run.run_id, run_id);
+        assert_eq!(run.total_steps, 4); // start, model, tool, turn_end
+        assert_eq!(run.steps[0].step_type, "start");
+        assert_eq!(run.steps[1].step_type, "model");
+        assert_eq!(run.steps[2].step_type, "tool");
+        assert_eq!(run.steps[3].step_type, "turn_end");
+
+        // 4. Authorized get specific step
+        let step_res = client
+            .get(format!("{base}/api/traces/{run_id}/step/2"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(step_res.status(), StatusCode::OK);
+        let step: crate::trace::TraceStep = step_res.json().await.unwrap();
+        assert_eq!(step.index, 2);
+        assert_eq!(step.step_type, "tool");
+        assert_eq!(step.tool_name.as_deref(), Some("read_file"));
+
+        // 5. SSE replay stream
+        let sse_res = client
+            .get(format!("{base}/api/traces/{run_id}/replay?delay_ms=10"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sse_res.status(), StatusCode::OK);
+        let sse_text = sse_res.text().await.unwrap();
+        assert!(sse_text.contains("event: step"));
+        assert!(sse_text.contains("event: done"));
+        assert!(sse_text.contains(&run_id));
+
+        std::env::remove_var("OBLIVION_TRACES_DIR");
     }
 }

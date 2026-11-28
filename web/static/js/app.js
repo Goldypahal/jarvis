@@ -199,7 +199,7 @@ function initDesktopIcons() {
     }
 
     // Dock app buttons (excluding buttons with dedicated modals)
-    const dockBtns = document.querySelectorAll('.dock-app-btn:not(#open-chat-dock-btn):not(#open-phone-dock-btn):not(#open-skills-dock-btn):not(#open-memory-dock-btn):not(#open-sessions-dock-btn):not(#open-models-dock-btn):not(#open-schedules-dock-btn)');
+    const dockBtns = document.querySelectorAll('.dock-app-btn:not(#open-chat-dock-btn):not(#open-phone-dock-btn):not(#open-traces-dock-btn):not(#open-skills-dock-btn):not(#open-memory-dock-btn):not(#open-sessions-dock-btn):not(#open-models-dock-btn):not(#open-schedules-dock-btn)');
     dockBtns.forEach(btn => {
         btn.addEventListener('click', () => {
             dockBtns.forEach(b => b.classList.remove('active'));

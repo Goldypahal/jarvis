@@ -1399,6 +1399,28 @@ def register(app, bridge=None, allowed_port=None, token=None):
         code, text, ct = b.request("POST", "/api/phone/unpair", data=body, content_type=request.content_type or "application/json")
         return Response(text, status=code, mimetype=ct)
 
+    # ---------- traces & replay (Month 10) ----------
+
+    @app.route("/api/oblivion/traces", methods=["GET"])
+    @app.route("/api/traces", methods=["GET"])
+    def oblivion_traces_list():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("GET", "/api/traces", params=request.args)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/traces/<path:trace_id>", methods=["GET"])
+    @app.route("/api/traces/<path:trace_id>", methods=["GET"])
+    def oblivion_traces_detail(trace_id):
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        code, text, ct = b.request("GET", f"/api/traces/{trace_id}", params=request.args)
+        return Response(text, status=code, mimetype=ct)
+
     return bridge
 
 

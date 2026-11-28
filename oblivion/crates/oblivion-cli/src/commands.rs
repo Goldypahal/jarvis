@@ -653,6 +653,71 @@ pub async fn handle_command(
                 _ => "Unknown eval subcommand. Usage: /eval [report [days]|save <run_id>|failed|saved]".to_string(),
             }
         }
+        "trace" => {
+            let home = oblivion_core::config::home_dir();
+            let traces_dir = crate::eval_loop::resolve_traces_dir(&home);
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            let subcmd = parts.first().copied().unwrap_or("list");
+
+            match subcmd {
+                "list" => match crate::trace::list_trace_summaries(&traces_dir, 20) {
+                    Ok(summaries) => {
+                        if summaries.is_empty() {
+                            format!("No traces recorded yet in {}", traces_dir.display())
+                        } else {
+                            let mut lines = vec![
+                                format!(
+                                    "{:<26} {:<10} {:<8} {:<10} PROMPT",
+                                    "RUN ID", "OUTCOME", "STEPS", "DURATION"
+                                ),
+                                "-".repeat(80),
+                            ];
+                            for s in summaries {
+                                let p_short: String = if s.prompt.len() > 30 {
+                                    format!("{}…", &s.prompt[..29])
+                                } else {
+                                    s.prompt.clone()
+                                };
+                                lines.push(format!(
+                                    "{:<26} {:<10} {:<8} {:<10} {}",
+                                    s.run_id,
+                                    s.outcome.to_uppercase(),
+                                    s.total_steps,
+                                    format!("{}ms", s.duration_ms),
+                                    p_short
+                                ));
+                            }
+                            lines.push(
+                                "\nReplay trace step-by-step: /trace replay <run_id>".to_string(),
+                            );
+                            lines.join("\n")
+                        }
+                    }
+                    Err(e) => format!("Failed to list traces: {e:#}"),
+                },
+                "replay" => {
+                    let run_id = parts.get(1).copied().unwrap_or("");
+                    if run_id.is_empty() {
+                        "Usage: /trace replay <run_id>".to_string()
+                    } else {
+                        match crate::trace::format_trace_replay(&traces_dir, run_id) {
+                            Ok(text) => text,
+                            Err(e) => format!("Replay failed: {e:#}"),
+                        }
+                    }
+                }
+                run_id if !run_id.is_empty() => {
+                    match crate::trace::format_trace_replay(&traces_dir, run_id) {
+                        Ok(text) => text,
+                        Err(_) => match crate::trace::print_trace_string(&traces_dir, run_id) {
+                            Ok(text) => text,
+                            Err(e) => format!("Failed to read trace '{run_id}': {e:#}"),
+                        },
+                    }
+                }
+                _ => "Usage: /trace [list | <run_id> | replay <run_id>]".to_string(),
+            }
+        }
         "phone" => {
             let mgr = crate::phone::PhoneManager::new(None);
             let parts: Vec<&str> = arg.split_whitespace().collect();
@@ -2096,6 +2161,70 @@ mod tests {
         if let Command::Done(txt) = res {
             assert!(txt.contains("Phone Link Status"));
             assert!(txt.contains("Paired devices:"));
+        } else {
+            panic!("expected Command::Done");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_trace_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let traces_dir = tmp.path().join("traces");
+        std::fs::create_dir_all(&traces_dir).unwrap();
+        std::env::set_var("OBLIVION_TRACES_DIR", &traces_dir);
+
+        let tracer =
+            crate::trace::Tracer::start(&traces_dir, "Trace command test run", tmp.path()).unwrap();
+        let run_id = tracer.run_id.clone();
+        tracer.record_model("groq/llama-3.3-70b");
+        tracer.finish(1, 0, 100, 50, "done", None);
+
+        let (tx, _rx) = crate::app::channels();
+        let approvals = crate::app::Approvals::new(tx);
+        let tools = oblivion_tools::ToolBox::new(
+            tmp.path(),
+            oblivion_tools::Shell::Cmd,
+            tmp.path().join(".snap"),
+        );
+        let mut a = Agent::new(
+            oblivion_providers::Router::new(vec![]),
+            tools,
+            approvals.approver(),
+            ApprovalMode::Ask,
+            10,
+            "system".into(),
+        );
+
+        let skills = SkillSet::default();
+        let hub = McpHub::new(vec![]);
+        let mut sink = |_e: AgentEvent| {};
+
+        // 1. /trace list lists recorded traces
+        let res = handle_command(&mut a, &skills, &hub, None, "trace list", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("RUN ID"));
+            assert!(txt.contains(&run_id));
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 2. /trace replay <run_id> produces step replay
+        let res = handle_command(
+            &mut a,
+            &skills,
+            &hub,
+            None,
+            &format!("trace replay {run_id}"),
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("TRACE REPLAY:"));
+            assert!(txt.contains("Trace command test run"));
+            assert!(txt.contains("Replay complete:"));
         } else {
             panic!("expected Command::Done");
         }

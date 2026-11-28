@@ -113,8 +113,8 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 - [x] Milestone check — 2026-11-28, 2ac948a, cargo test: 315 passed (3/3 milestone_month9_check); pytest: 101 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; verified 3 parallel worktree subagents fixing 3 distinct issues simultaneously and merging from review screen, hook pre/post blocking and warning enforcement, gallery permission preview and installation, self-improvement loop with one-click eval saving and weekly pass-rate reports
 
 ## Month 10 — phone, polish, release → v2.0
-- [x] Phone web app with QR pairing, approvals and voice — 2026-11-28, in-progress, cargo test: 321 passed; pytest: 102 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; phone pairing via QR, approvals card with 1-tap consent, push-to-talk voice, desktop Phone Link modal and CLI /phone verified with browser evidence
-- [ ] Trace viewer (step-by-step replay)
+- [x] Phone web app with QR pairing, approvals and voice — 2026-11-28, 03a3ebd, cargo test: 321 passed; pytest: 102 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; phone pairing via QR, approvals card with 1-tap consent, push-to-talk voice, desktop Phone Link modal and CLI /phone verified with browser evidence
+- [x] Trace viewer (step-by-step replay) — 2026-11-28, in-progress, cargo test: 328 passed; pytest: 103 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; step-by-step replay in CLI (--trace-replay and /trace replay) and desktop Trace Viewer modal (#traceViewerModal) with scrubber bar, auto-play, inspector, and chat inline integration verified with browser evidence
 - [ ] Performance pass (start time, memory, tokens per task)
 - [ ] 100 evals, nightly run, README badge
 - [ ] Docs: install, first hour, safety model, writing a skill, adding a connector
@@ -304,14 +304,16 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 
 ## Notes for next session
 <!-- Surprises about the code, environment quirks, things the next session must know. -->
-- Month 9 is complete and ready to merge into main.
-- Next milestone: Month 10 — phone, polish, release -> v2.0 (`roadmap/m10` branch).
-- First item of Month 10: "Phone web app with QR pairing, approvals and voice".
+- Month 10 in progress (`roadmap/m10` branch).
+- Items done in Month 10:
+  1. Phone web app with QR pairing, approvals and voice (03a3ebd).
+  2. Trace viewer (step-by-step replay).
+- Next item: "Performance pass (start time, memory, tokens per task)".
 - Quality gates status:
-  - `cargo test --workspace`: 315 passed, 0 failed
+  - `cargo test --workspace`: 328 passed, 0 failed
   - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
   - `cargo fmt --all`: clean
-  - `python -m pytest -q tests`: 101 passed, 0 failed
+  - `python -m pytest -q tests`: 103 passed, 0 failed
   - `node --check`: clean on all static JS files
 - Windows + PowerShell: no bash heredocs; quote paths with spaces.
 - If D: drive appears missing, run `Update-HostStorageCache` in PowerShell to re-mount disk 1.
