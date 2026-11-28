@@ -113,7 +113,7 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 - [x] Milestone check — 2026-11-28, 2ac948a, cargo test: 315 passed (3/3 milestone_month9_check); pytest: 101 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; verified 3 parallel worktree subagents fixing 3 distinct issues simultaneously and merging from review screen, hook pre/post blocking and warning enforcement, gallery permission preview and installation, self-improvement loop with one-click eval saving and weekly pass-rate reports
 
 ## Month 10 — phone, polish, release → v2.0
-- [ ] Phone web app with QR pairing, approvals and voice
+- [x] Phone web app with QR pairing, approvals and voice — 2026-11-28, in-progress, cargo test: 321 passed; pytest: 102 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; phone pairing via QR, approvals card with 1-tap consent, push-to-talk voice, desktop Phone Link modal and CLI /phone verified with browser evidence
 - [ ] Trace viewer (step-by-step replay)
 - [ ] Performance pass (start time, memory, tokens per task)
 - [ ] 100 evals, nightly run, README badge

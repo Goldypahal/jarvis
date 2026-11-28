@@ -320,6 +320,9 @@
                     <button class="dock-app-btn" data-action="web" data-label="Web" aria-label="Web">
                         <div class="app-icon task-icon"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#ic-web)"/><circle cx="50" cy="50" r="29" fill="url(#ic-web-globe)"/><g fill="none" stroke="#fff" stroke-width="3" stroke-opacity=".92" stroke-linecap="round"><ellipse cx="50" cy="50" rx="12.5" ry="29"/><path d="M21 50h58M26 36q24 8 48 0M26 64q24-8 48 0"/></g><circle cx="50" cy="50" r="29" fill="none" stroke="#0a3fb0" stroke-opacity=".35" stroke-width="1"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#os-shine)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="1"/></svg></div>
                     </button>
+                    <button class="dock-app-btn" id="open-phone-dock-btn" data-action="phone" data-label="Phone" aria-label="Phone Link">
+                        <div class="app-icon phone-dock-icon"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="ic-phone-dock" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#06b6d4"/><stop offset="100%" stop-color="#0891b2"/></linearGradient></defs><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#ic-phone-dock)"/><rect x="30" y="16" width="40" height="68" rx="8" fill="#fff"/><rect x="34" y="24" width="32" height="48" rx="3" fill="#1b2333"/><circle cx="50" cy="78" r="3.5" fill="#06b6d4"/><path d="M44 20h12" stroke="#ccd5e0" stroke-width="2" stroke-linecap="round"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#os-shine)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="1"/></svg></div>
+                    </button>
                     <button class="dock-app-btn" id="open-skills-dock-btn" data-action="skills" data-label="Skills" aria-label="Skills &amp; Gallery">
                         <div class="app-icon skill-icon"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#ic-skills)"/><path d="M25 28a5 5 0 0 1 5-5h41v50H30a5 5 0 0 0-5 5z" fill="#fff"/><path d="M25 78a5 5 0 0 1 5-5h41v5H30" fill="#ffd9ad"/><path d="M71 23v55" stroke="#e86a00" stroke-opacity=".25" stroke-width="2"/><path d="M48 33l3.6 8.4 8.4 3.6-8.4 3.6L48 57l-3.6-8.4-8.4-3.6 8.4-3.6z" fill="#ff8a00"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#os-shine)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="1"/></svg></div>
                     </button>
@@ -1344,6 +1347,57 @@
     </div>
 
     <!-- ==========================================================================
+         5n. Phone Link & QR Pairing Modal (#phonePairModal) (Month 10)
+         ========================================================================== -->
+    <div id="phonePairModal" class="split-modal-overlay">
+        <div class="split-window-frame phone-window-frame" style="max-width: 620px;">
+            <div class="split-frame-header">
+                <div class="traffic-lights">
+                    <button class="tl tl-close" id="close-phone-modal-btn" title="Close"></button>
+                    <button class="tl tl-min" title="Minimize"></button>
+                    <button class="tl tl-max" title="Zoom"></button>
+                </div>
+                <div class="split-frame-title">Phone Link</div>
+                <div class="schedules-header-actions">
+                    <span id="phone-devices-count-badge" class="split-frame-badge">0 devices</span>
+                    <button id="phone-refresh-btn" class="mem-btn" type="button">↻ New QR Code</button>
+                </div>
+            </div>
+            <div class="phone-window-body" style="padding: 20px; overflow-y: auto;">
+                <div class="eval-header-banner" style="margin-bottom: 20px;">
+                    <div class="banner-icon">📱</div>
+                    <div class="banner-text">
+                        <div class="banner-title">Connect Mobile Device via Local Network</div>
+                        <div class="banner-sub">Scan the QR code with your phone camera to review live approvals, talk to Jarvis with push-to-talk voice, and drive agents from your phone.</div>
+                    </div>
+                </div>
+
+                <div class="phone-pairing-content" style="display: flex; gap: 24px; align-items: center; justify-content: center; flex-wrap: wrap; margin-bottom: 24px; background: rgba(0,0,0,0.15); border: 1px solid var(--border-color); border-radius: 14px; padding: 20px;">
+                    <div id="phone-qr-container" style="width: 200px; height: 200px; background: #fff; padding: 10px; border-radius: 12px; display: flex; align-items: center; justify-content: center;">
+                        <span style="color: #666; font-size: 13px;">Generating QR...</span>
+                    </div>
+                    <div style="flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 10px;">
+                        <div style="font-size: 12px; color: var(--text-muted); text-transform: uppercase; font-weight: 700; letter-spacing: 0.5px;">Pairing Code</div>
+                        <div id="phone-pairing-code" style="font-family: var(--font-mono); font-size: 26px; font-weight: 700; color: var(--accent-color); letter-spacing: 2px;">--------</div>
+                        <div style="font-size: 12px; color: var(--text-muted);">
+                            <span>Or open on mobile browser:</span><br>
+                            <a id="phone-pairing-url" href="#" target="_blank" style="color: var(--accent-color); word-break: break-all; font-family: var(--font-mono); font-size: 12px;">http://...</a>
+                        </div>
+                        <div style="font-size: 11px; color: var(--text-muted);">Code valid for 15 minutes on home network or tunnel.</div>
+                    </div>
+                </div>
+
+                <div class="phone-devices-section">
+                    <h4 style="font-size: 14px; margin-bottom: 10px; font-weight: 600;">Paired Devices</h4>
+                    <div id="phone-devices-list" style="display: flex; flex-direction: column; gap: 8px;">
+                        <div style="color: var(--text-muted); font-size: 13px;">No mobile devices paired yet.</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================================================
          6. Oblivion panel (slides in from the right; see static/js/oblivion.js)
          ========================================================================== -->
     <aside id="ob-panel" class="ob-panel" aria-label="Oblivion assistant" aria-hidden="true">
@@ -1404,5 +1458,6 @@
     <script src="/static/js/review.js"></script>
     <script src="/static/js/gallery.js"></script>
     <script src="/static/js/evals.js"></script>
+    <script src="/static/js/phone.js"></script>
 </body>
 </html>

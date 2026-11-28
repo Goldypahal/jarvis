@@ -29,6 +29,7 @@ use crate::app::{Controls, UiEvent};
 
 const PAGE: &str = include_str!("../web/index.html");
 const DESKTOP_PAGE: &str = include_str!("../../../../web/templates/index.html");
+const PHONE_PAGE: &str = include_str!("../web/phone.html");
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../../web/static/"]
@@ -126,9 +127,17 @@ pub struct WebState {
     pub wake_word_enabled: Arc<std::sync::atomic::AtomicBool>,
     pub scheduler: Option<Arc<crate::schedule_runner::ScheduleRunner>>,
     pub worktree_manager: Option<Arc<oblivion_core::WorktreeManager>>,
+    pub phone_manager: Option<Arc<crate::phone::PhoneManager>>,
 }
 
 impl WebState {
+    pub fn get_phone_manager(&self) -> Arc<crate::phone::PhoneManager> {
+        if let Some(pm) = &self.phone_manager {
+            pm.clone()
+        } else {
+            Arc::new(crate::phone::PhoneManager::new(None))
+        }
+    }
     pub fn get_worktree_manager(&self) -> Option<Arc<oblivion_core::WorktreeManager>> {
         if let Some(wm) = &self.worktree_manager {
             return Some(wm.clone());
@@ -229,10 +238,17 @@ impl WebState {
         let given = headers
             .get("x-oblivion-token")
             .or_else(|| headers.get("x-jarvis-token"))
+            .or_else(|| headers.get("x-oblivion-phone-token"))
             .and_then(|v| v.to_str().ok())
             .or(query.get("t").map(String::as_str))
             .unwrap_or("");
-        constant_time_eq(given.as_bytes(), self.token.as_bytes())
+        if constant_time_eq(given.as_bytes(), self.token.as_bytes()) {
+            return true;
+        }
+        if let Some(pm) = &self.phone_manager {
+            return pm.validate_token(given);
+        }
+        false
     }
 }
 
@@ -497,6 +513,8 @@ pub fn router(state: WebState) -> Router {
         // Page and static assets
         .route("/", get(page))
         .route("/classic", get(classic_page))
+        .route("/phone", get(phone_page))
+        .route("/mobile", get(phone_page))
         .route("/static/{*path}", get(static_file))
         // Live stream and controls
         .route("/events", get(events))
@@ -883,6 +901,15 @@ pub fn router(state: WebState) -> Router {
         .route("/api/oblivion/evals/failed", get(list_failed_runs_handler))
         .route("/api/evals/saved", get(list_saved_evals_handler))
         .route("/api/oblivion/evals/saved", get(list_saved_evals_handler))
+        // Phone web app & pairing (Month 10)
+        .route("/api/phone/qr", get(phone_qr_handler))
+        .route("/api/oblivion/phone/qr", get(phone_qr_handler))
+        .route("/api/phone/pair", post(phone_pair_handler))
+        .route("/api/oblivion/phone/pair", post(phone_pair_handler))
+        .route("/api/phone/status", get(phone_status_handler))
+        .route("/api/oblivion/phone/status", get(phone_status_handler))
+        .route("/api/phone/unpair", post(phone_unpair_handler))
+        .route("/api/oblivion/phone/unpair", post(phone_unpair_handler))
         .with_state(state)
 }
 
@@ -3989,6 +4016,144 @@ async fn list_saved_evals_handler(
     }
 }
 
+// =========================================================================
+// Phone Web App & QR Pairing Handlers (Month 10)
+// =========================================================================
+
+async fn phone_page() -> Html<&'static str> {
+    Html(PHONE_PAGE)
+}
+
+async fn phone_qr_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !st.authorized(&headers, &q_map) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    }
+
+    let mgr = st.get_phone_manager();
+    let ip = crate::phone::PhoneManager::local_ip();
+    let port = 7878;
+    let base_url = format!("http://{ip}:{port}");
+
+    match mgr.create_pairing(&base_url) {
+        Ok((session, url, svg, term)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "code": session.code,
+                "url": url,
+                "svg": svg,
+                "terminal_qr": term,
+                "expires_at": session.expires_at.to_rfc3339(),
+                "local_ip": ip,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PhonePairRequest {
+    code: String,
+    #[serde(default)]
+    device_name: String,
+}
+
+async fn phone_pair_handler(
+    State(st): State<WebState>,
+    Json(body): Json<PhonePairRequest>,
+) -> impl IntoResponse {
+    let mgr = st.get_phone_manager();
+    match mgr.pair_device(&body.code, &body.device_name) {
+        Ok(device) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "success": true,
+                "token": device.token,
+                "device_id": device.id,
+                "name": device.name,
+            })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "success": false,
+                "error": err,
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn phone_status_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if !st.authorized(&headers, &q_map) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    }
+
+    let mgr = st.get_phone_manager();
+    let ip = crate::phone::PhoneManager::local_ip();
+    let base_url = format!("http://{ip}:7878");
+    let status = mgr.status(&base_url);
+    (StatusCode::OK, Json(serde_json::to_value(status).unwrap())).into_response()
+}
+
+#[derive(Deserialize)]
+struct PhoneUnpairRequest {
+    #[serde(default)]
+    device_id: Option<String>,
+}
+
+async fn phone_unpair_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+    Json(body): Json<PhoneUnpairRequest>,
+) -> impl IntoResponse {
+    if !st.authorized(&headers, &q_map) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "unauthorized" })),
+        )
+            .into_response();
+    }
+
+    let mgr = st.get_phone_manager();
+    if let Some(dev_id) = body.device_id {
+        let removed = mgr.unpair_device(&dev_id);
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "success": removed })),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "device_id is required" })),
+        )
+            .into_response()
+    }
+}
+
 /// Bind 127.0.0.1:port, or any free port if that one is taken.
 pub async fn bind(port: u16) -> std::io::Result<(tokio::net::TcpListener, SocketAddr)> {
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
@@ -4105,6 +4270,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
         tokio::spawn(pump(events, bus));
         tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
@@ -4355,6 +4521,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
         tokio::spawn(pump(events, bus));
         tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
@@ -4447,6 +4614,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
         tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
         let base = format!("http://{addr}");
@@ -4573,6 +4741,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -4727,6 +4896,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -4801,6 +4971,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -4916,6 +5087,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5042,6 +5214,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5143,6 +5316,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5247,6 +5421,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5372,6 +5547,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5499,6 +5675,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5784,6 +5961,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: Some(runner),
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let (listener, addr) = bind(0).await.unwrap();
@@ -5975,6 +6153,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -6168,6 +6347,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -6307,6 +6487,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -6532,6 +6713,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: Some(wm.clone()),
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -6731,6 +6913,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -6889,6 +7072,7 @@ mod live {
             wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             scheduler: None,
             worktree_manager: None,
+            phone_manager: None,
         };
 
         let app = router(state);
@@ -6951,5 +7135,133 @@ mod live {
         // Clean up env vars
         std::env::remove_var("OBLIVION_EVALS_DIR");
         std::env::remove_var("OBLIVION_TRACES_DIR");
+    }
+
+    #[tokio::test]
+    async fn test_phone_web_api_and_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(oblivion_store::Store::in_memory().unwrap());
+        let (url, _seen) = crate::testkit::fake_server(vec![]).await;
+        let (_worker, controls, _events) = crate::testkit::worker(&url, dir.path());
+        let bus = Arc::new(Bus::default());
+        let token = "desktop-secret-token";
+        let routing = Arc::new(std::sync::RwLock::new(
+            oblivion_core::config::RoutingSettings::default(),
+        ));
+        let phone_store = dir.path().join("paired_phones.json");
+        let phone_mgr = Arc::new(crate::phone::PhoneManager::new(Some(phone_store)));
+
+        let state = WebState {
+            token: token.into(),
+            controls,
+            bus,
+            store: store.clone(),
+            ollama: None,
+            routing,
+            config_path: Some(dir.path().join("oblivion.toml")),
+            voice_transcriber: None,
+            voice_synthesizer: None,
+            wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scheduler: None,
+            worktree_manager: None,
+            phone_manager: Some(phone_mgr.clone()),
+        };
+
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", addr);
+
+        // 1. GET /phone serves phone HTML
+        let page_res = client.get(format!("{base}/phone")).send().await.unwrap();
+        assert_eq!(page_res.status(), StatusCode::OK);
+        let page_text = page_res.text().await.unwrap();
+        assert!(
+            page_text.contains("Jarvis Phone Link") || page_text.contains("Pair Mobile Device")
+        );
+
+        // 2. Unauthorized QR request check
+        let unauth = client
+            .get(format!("{base}/api/phone/qr"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Authorized request for QR code
+        let qr_res = client
+            .get(format!("{base}/api/phone/qr"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(qr_res.status(), StatusCode::OK);
+        let qr_data: serde_json::Value = qr_res.json().await.unwrap();
+        let code = qr_data["code"].as_str().unwrap();
+        assert_eq!(code.len(), 8);
+        assert!(qr_data["svg"].as_str().unwrap().contains("<svg"));
+        assert!(qr_data["url"].as_str().unwrap().contains(code));
+
+        // 4. Pair device from phone
+        let pair_res = client
+            .post(format!("{base}/api/phone/pair"))
+            .json(&serde_json::json!({
+                "code": code,
+                "device_name": "Test iPhone 16 Pro"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pair_res.status(), StatusCode::OK);
+        let pair_data: serde_json::Value = pair_res.json().await.unwrap();
+        assert_eq!(pair_data["success"], true);
+        let phone_token = pair_data["token"].as_str().unwrap();
+        let dev_id = pair_data["device_id"].as_str().unwrap();
+        assert!(!phone_token.is_empty());
+        assert!(dev_id.starts_with("phone-"));
+
+        // 5. Phone client accesses status using its phone_token
+        let status_res = client
+            .get(format!("{base}/api/phone/status"))
+            .header("x-oblivion-token", phone_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(status_res.status(), StatusCode::OK);
+        let st_data: serde_json::Value = status_res.json().await.unwrap();
+        assert_eq!(st_data["paired_devices_count"], 1);
+
+        // 6. Phone client can access approvals API with phone token
+        let appr_res = client
+            .get(format!("{base}/api/approvals"))
+            .header("x-oblivion-token", phone_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(appr_res.status(), StatusCode::OK);
+
+        // 7. Unpair device
+        let unpair_res = client
+            .post(format!("{base}/api/phone/unpair"))
+            .header("x-oblivion-token", token)
+            .json(&serde_json::json!({ "device_id": dev_id }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unpair_res.status(), StatusCode::OK);
+
+        // 8. Revoked token fails authentication
+        let fail_res = client
+            .get(format!("{base}/api/phone/status"))
+            .header("x-oblivion-token", phone_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fail_res.status(), StatusCode::UNAUTHORIZED);
     }
 }

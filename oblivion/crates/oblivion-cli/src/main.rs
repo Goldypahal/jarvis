@@ -7,6 +7,7 @@ pub mod connectors;
 pub mod eval_loop;
 pub mod gallery;
 mod keys;
+pub mod phone;
 pub mod schedule_runner;
 pub mod screen;
 #[cfg(test)]
@@ -163,6 +164,10 @@ struct Cli {
     /// Print the weekly pass-rate and quality report across models and skills, then exit.
     #[arg(long)]
     eval_report: bool,
+
+    /// Generate a pairing QR code and link for mobile phone access, then exit.
+    #[arg(long)]
+    phone_pair: bool,
 }
 
 mod style {
@@ -442,6 +447,25 @@ async fn run() -> Result<()> {
         let evals_dir = eval_loop::resolve_evals_dir(cwd_buf.as_deref(), &home);
         let report = eval_loop::generate_weekly_report(&evals_dir, &traces_dir, 7)?;
         print!("{}", report.format_text());
+        return Ok(());
+    }
+
+    if cli.phone_pair {
+        let ip = phone::PhoneManager::local_ip();
+        let base_url = format!("http://{ip}:{}", cli.port);
+        let mgr = phone::PhoneManager::new(None);
+        let (session, url, _, term_qr) = mgr.create_pairing(&base_url)?;
+        println!("{BOLD}Jarvis Phone Link — QR Pairing{RESET}");
+        println!("Scan this QR code with your mobile camera to pair:");
+        println!();
+        println!("{term_qr}");
+        println!();
+        println!("Or open this pairing URL directly on your mobile browser:");
+        println!("  {CYAN}{url}{RESET}");
+        println!(
+            "Pairing code: {BOLD}{}{RESET} (valid for 15 minutes)",
+            session.code
+        );
         return Ok(());
     }
 
@@ -1219,6 +1243,7 @@ async fn run_web(
         routing_cfg.offline = true;
     }
     let worktree_manager = worker.agent.worktree_manager();
+    let phone_mgr = Arc::new(phone::PhoneManager::new(None));
     let state = web::WebState {
         token: token.into(),
         controls: controls.clone(),
@@ -1232,6 +1257,7 @@ async fn run_web(
         wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         scheduler,
         worktree_manager,
+        phone_manager: Some(phone_mgr),
     };
     tokio::spawn(web::pump(events, bus));
     tokio::spawn(async move {
@@ -1239,6 +1265,11 @@ async fn run_web(
     });
     println!("{BOLD}Oblivion web{RESET} is running. Open this link (it contains your access key):");
     println!("  {CYAN}{url}{RESET}");
+    println!(
+        "  {DIM}Phone web link:{RESET} {CYAN}http://{}:{}/phone{RESET}",
+        phone::PhoneManager::local_ip(),
+        addr.port()
+    );
     println!("{DIM}Press Ctrl+C here to stop.{RESET}");
     if opts.open {
         web::open_browser(&url);

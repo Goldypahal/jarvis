@@ -1101,5 +1101,56 @@ def test_oblivion_evals_routes(client, auth_headers, monkeypatch):
     assert len(r_saved.get_json()) == 1
 
 
+def test_oblivion_phone_routes(client, auth_headers, monkeypatch):
+    class FakePhoneBridge:
+        def running(self):
+            return True
+
+        def request(self, method, path, data=None, content_type=None):
+            if path == "/phone" and method == "GET":
+                return 200, "<html>Jarvis Phone Link</html>", "text/html"
+            if path == "/api/phone/qr" and method == "GET":
+                return 200, json.dumps({"code": "12345678", "url": "http://192.168.1.10:7878/phone?code=12345678", "svg": "<svg></svg>"}), "application/json"
+            if path == "/api/phone/pair" and method == "POST":
+                return 200, json.dumps({"success": True, "token": "phone-token-xyz", "device_id": "phone-1"}), "application/json"
+            if path == "/api/phone/status" and method == "GET":
+                return 200, json.dumps({"paired_devices_count": 1, "local_ip": "192.168.1.10"}), "application/json"
+            if path == "/api/phone/unpair" and method == "POST":
+                return 200, json.dumps({"success": True}), "application/json"
+            return 404, json.dumps({"error": "not found"}), "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakePhoneBridge())
+
+    # GET /phone is public
+    r_page = client.get("/phone")
+    assert r_page.status_code == 200
+    assert "Jarvis Phone Link" in r_page.get_data(as_text=True)
+
+    # Unauthorized calls to protected management endpoints return 403
+    assert client.get("/api/oblivion/phone/qr").status_code == 403
+    assert client.get("/api/oblivion/phone/status").status_code == 403
+    assert client.post("/api/oblivion/phone/unpair").status_code == 403
+
+    # Authorized GET qr
+    r_qr = client.get("/api/oblivion/phone/qr", headers=auth_headers)
+    assert r_qr.status_code == 200
+    assert r_qr.get_json()["code"] == "12345678"
+
+    # POST pair from mobile (public)
+    r_pair = client.post("/api/oblivion/phone/pair", json={"code": "12345678", "device_name": "Pixel"})
+    assert r_pair.status_code == 200
+    assert r_pair.get_json()["success"] is True
+
+    # Authorized GET status
+    r_status = client.get("/api/oblivion/phone/status", headers=auth_headers)
+    assert r_status.status_code == 200
+    assert r_status.get_json()["paired_devices_count"] == 1
+
+    # Authorized POST unpair
+    r_unpair = client.post("/api/oblivion/phone/unpair", headers=auth_headers, json={"device_id": "phone-1"})
+    assert r_unpair.status_code == 200
+    assert r_unpair.get_json()["success"] is True
+
+
 def false_or_true(val):
     return val

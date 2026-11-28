@@ -1,0 +1,843 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Jarvis Phone Link</title>
+<style>
+:root {
+  --bg: #090d14;
+  --surface: #121824;
+  --surface-2: #1b2333;
+  --line: #263347;
+  --accent: #58a6ff;
+  --accent-glow: rgba(88, 166, 255, 0.25);
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --ok: #3fb950;
+  --ok-bg: rgba(63, 185, 80, 0.15);
+  --err: #f85149;
+  --err-bg: rgba(248, 81, 73, 0.15);
+  --warn: #d29922;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 var(--sans);
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+header {
+  height: 54px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  flex-shrink: 0;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: 0.02em;
+}
+.brand-orb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent);
+}
+.badge {
+  font-size: 11px;
+  font-family: var(--mono);
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.badge.connected {
+  border-color: var(--ok);
+  color: var(--ok);
+  background: var(--ok-bg);
+}
+.badge.connected .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  animation: pulse 1.5s infinite;
+}
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+main {
+  flex: 1;
+  overflow-y: auto;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.view-panel {
+  display: none;
+  flex-direction: column;
+  height: 100%;
+  padding: 16px;
+  overflow-y: auto;
+}
+.view-panel.active {
+  display: flex;
+}
+/* Bottom navigation */
+nav.bottom-nav {
+  height: 60px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-shrink: 0;
+}
+.nav-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  position: relative;
+}
+.nav-item.active {
+  color: var(--accent);
+}
+.nav-item svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+}
+.nav-count {
+  position: absolute;
+  top: 6px;
+  right: calc(50% - 18px);
+  background: var(--err);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  display: none;
+}
+/* Pairing View */
+.pairing-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 24px;
+  text-align: center;
+  margin: auto 0;
+}
+.pairing-card h2 {
+  font-size: 20px;
+  margin-bottom: 8px;
+}
+.pairing-card p {
+  color: var(--muted);
+  font-size: 13px;
+  margin-bottom: 20px;
+}
+.code-input {
+  font-family: var(--mono);
+  font-size: 24px;
+  text-align: center;
+  letter-spacing: 4px;
+  text-transform: uppercase;
+  width: 100%;
+  padding: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  margin-bottom: 16px;
+}
+.code-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+.btn {
+  width: 100%;
+  padding: 14px;
+  border-radius: 10px;
+  border: none;
+  font-weight: 600;
+  font-size: 15px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.btn-primary {
+  background: var(--accent);
+  color: #041026;
+}
+.btn-primary:active { opacity: 0.85; transform: scale(0.99); }
+/* Approvals View */
+.approval-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.approval-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: slideIn 0.25s ease;
+}
+@keyframes slideIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+.approval-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.approval-tool {
+  font-family: var(--mono);
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--accent);
+}
+.risk-tag {
+  font-size: 10px;
+  text-transform: uppercase;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--warn);
+  color: #000;
+}
+.risk-tag.high {
+  background: var(--err);
+  color: #fff;
+}
+.approval-content {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--surface-2);
+  padding: 10px;
+  border-radius: 8px;
+  word-break: break-all;
+  max-height: 140px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+}
+.approval-actions {
+  display: flex;
+  gap: 10px;
+}
+.btn-approve {
+  flex: 1;
+  background: var(--ok);
+  color: #000;
+}
+.btn-deny {
+  flex: 1;
+  background: var(--err);
+  color: #fff;
+}
+.empty-approvals {
+  text-align: center;
+  margin: auto;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.empty-approvals svg {
+  width: 48px;
+  height: 48px;
+  fill: var(--line);
+}
+/* Voice & Chat View */
+.chat-container {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.msg {
+  max-width: 85%;
+  padding: 10px 14px;
+  border-radius: 14px;
+  font-size: 14px;
+  word-break: break-word;
+}
+.msg.user {
+  align-self: flex-end;
+  background: var(--accent);
+  color: #041026;
+  border-bottom-right-radius: 4px;
+}
+.msg.agent {
+  align-self: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-bottom-left-radius: 4px;
+}
+.voice-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.voice-row {
+  display: flex;
+  width: 100%;
+  gap: 8px;
+  align-items: center;
+}
+.chat-input {
+  flex: 1;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 10px 16px;
+  color: var(--text);
+  font-size: 14px;
+}
+.chat-input:focus { outline: none; border-color: var(--accent); }
+.send-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #041026;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+/* Push to Talk Button */
+.ptt-button {
+  width: 70px;
+  height: 70px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  border: 2px solid var(--line);
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  position: relative;
+  touch-action: none;
+}
+.ptt-button.recording {
+  background: var(--err);
+  border-color: #ff7a7a;
+  color: #fff;
+  transform: scale(1.1);
+  box-shadow: 0 0 20px rgba(248, 81, 73, 0.5);
+}
+.ptt-button svg {
+  width: 32px;
+  height: 32px;
+  fill: currentColor;
+}
+.ptt-hint {
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+}
+/* Settings / Info View */
+.settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.info-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 12px;
+  background: var(--surface);
+  border-radius: 10px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+}
+.info-label { color: var(--muted); }
+.info-value { font-family: var(--mono); color: var(--text); }
+.btn-unpair {
+  margin-top: 20px;
+  background: var(--err-bg);
+  border: 1px solid var(--err);
+  color: var(--err);
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <div class="brand-orb"></div>
+    <span>Jarvis Phone</span>
+  </div>
+  <div id="statusBadge" class="badge">
+    <span class="dot"></span>
+    <span id="statusText">Connecting...</span>
+  </div>
+</header>
+
+<main>
+  <!-- 1. Pairing Screen -->
+  <div id="pairingView" class="view-panel" style="display: flex;">
+    <div class="pairing-card">
+      <h2>Pair Mobile Device</h2>
+      <p>Scan the QR code displayed on your Jarvis desktop screen, or enter the 8-character pairing code below.</p>
+      <input type="text" id="codeInput" class="code-input" placeholder="CODE" maxlength="8" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false">
+      <button id="pairBtn" class="btn btn-primary">Connect Device</button>
+      <div id="pairError" style="color: var(--err); font-size: 12px; margin-top: 12px; display: none;"></div>
+    </div>
+  </div>
+
+  <!-- 2. Approvals Screen (Default when connected) -->
+  <div id="approvalsView" class="view-panel">
+    <div id="approvalContainer" class="approval-list"></div>
+    <div id="emptyApprovals" class="empty-approvals">
+      <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>
+      <div>No pending approvals.<br><span style="font-size: 12px;">Actions requiring consent will appear here.</span></div>
+    </div>
+  </div>
+
+  <!-- 3. Voice & Chat Screen -->
+  <div id="voiceView" class="view-panel">
+    <div class="chat-container">
+      <div id="chatMessages" class="chat-messages">
+        <div class="msg agent">Jarvis connected. Ready for commands or approvals.</div>
+      </div>
+      <div class="voice-bar">
+        <button id="pttBtn" class="ptt-button" title="Push to Talk">
+          <svg viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5-3c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/></svg>
+        </button>
+        <div class="ptt-hint" id="pttHint">Hold or tap to speak</div>
+        <div class="voice-row">
+          <input type="text" id="chatInput" class="chat-input" placeholder="Type a message or instruction...">
+          <button id="sendBtn" class="send-btn" title="Send">
+            <svg viewBox="0 0 24 24" style="width: 18px; height: 18px; fill: currentColor;"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. Device Settings & Info Screen -->
+  <div id="settingsView" class="view-panel">
+    <h3 style="margin-bottom: 16px; font-size: 16px;">Device Information</h3>
+    <div class="settings-list">
+      <div class="info-row">
+        <span class="info-label">Device ID</span>
+        <span class="info-value" id="infoDeviceId">-</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">Host Server</span>
+        <span class="info-value" id="infoHost">-</span>
+      </div>
+      <div class="info-row">
+        <span class="info-label">Connection</span>
+        <span class="info-value" style="color: var(--ok);">LAN / Tunnel</span>
+      </div>
+    </div>
+    <button id="unpairBtn" class="btn btn-unpair">Unpair This Device</button>
+  </div>
+</main>
+
+<nav id="bottomNav" class="bottom-nav" style="display: none;">
+  <button class="nav-item active" data-view="approvals">
+    <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>
+    <span>Approvals</span>
+    <span id="navApprovalCount" class="nav-count">0</span>
+  </button>
+  <button class="nav-item" data-view="voice">
+    <svg viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zM19 11h-2c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92z"/></svg>
+    <span>Voice &amp; Chat</span>
+  </button>
+  <button class="nav-item" data-view="settings">
+    <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+    <span>Status</span>
+  </button>
+</nav>
+
+<script>
+(() => {
+  const STORAGE_KEY = 'jarvis_phone_token';
+  const DEVICE_KEY = 'jarvis_phone_device_id';
+  let token = localStorage.getItem(STORAGE_KEY);
+  let deviceId = localStorage.getItem(DEVICE_KEY);
+  let pollInterval = null;
+  let eventSource = null;
+  let mediaRecorder = null;
+  let audioChunks = [];
+  let isRecording = false;
+
+  // DOM Elements
+  const statusBadge = document.getElementById('statusBadge');
+  const statusText = document.getElementById('statusText');
+  const pairingView = document.getElementById('pairingView');
+  const approvalsView = document.getElementById('approvalsView');
+  const voiceView = document.getElementById('voiceView');
+  const settingsView = document.getElementById('settingsView');
+  const bottomNav = document.getElementById('bottomNav');
+  const codeInput = document.getElementById('codeInput');
+  const pairBtn = document.getElementById('pairBtn');
+  const pairError = document.getElementById('pairError');
+  const approvalContainer = document.getElementById('approvalContainer');
+  const emptyApprovals = document.getElementById('emptyApprovals');
+  const navApprovalCount = document.getElementById('navApprovalCount');
+  const chatMessages = document.getElementById('chatMessages');
+  const chatInput = document.getElementById('chatInput');
+  const sendBtn = document.getElementById('sendBtn');
+  const pttBtn = document.getElementById('pttBtn');
+  const pttHint = document.getElementById('pttHint');
+  const unpairBtn = document.getElementById('unpairBtn');
+  const infoDeviceId = document.getElementById('infoDeviceId');
+  const infoHost = document.getElementById('infoHost');
+
+  infoHost.textContent = window.location.host;
+
+  // View Navigation
+  const views = {
+    approvals: approvalsView,
+    voice: voiceView,
+    settings: settingsView
+  };
+
+  function switchView(viewName) {
+    Object.keys(views).forEach(name => {
+      views[name].classList.toggle('active', name === viewName);
+    });
+    document.querySelectorAll('.nav-item').forEach(item => {
+      item.classList.toggle('active', item.dataset.view === viewName);
+    });
+  }
+
+  document.querySelectorAll('.nav-item').forEach(btn => {
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
+  });
+
+  // Pairing Logic
+  async function pair(code) {
+    pairError.style.display = 'none';
+    pairBtn.disabled = true;
+    pairBtn.textContent = 'Connecting...';
+    try {
+      const res = await fetch('/api/phone/pair', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code: code.trim(),
+          device_name: navigator.userAgent.includes('iPhone') ? 'iPhone' : (navigator.userAgent.includes('Android') ? 'Android Phone' : 'Mobile Client')
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Pairing failed');
+      }
+      token = data.token;
+      deviceId = data.device_id;
+      localStorage.setItem(STORAGE_KEY, token);
+      localStorage.setItem(DEVICE_KEY, deviceId);
+      enterConnectedMode();
+    } catch (e) {
+      pairError.textContent = e.message;
+      pairError.style.display = 'block';
+    } finally {
+      pairBtn.disabled = false;
+      pairBtn.textContent = 'Connect Device';
+    }
+  }
+
+  pairBtn.addEventListener('click', () => {
+    if (codeInput.value.trim()) pair(codeInput.value.trim());
+  });
+
+  // Check URL parameters for instant QR scan pairing
+  const urlParams = new URLSearchParams(window.location.search);
+  const codeParam = urlParams.get('code') || urlParams.get('pair');
+  if (codeParam) {
+    codeInput.value = codeParam.toUpperCase();
+    pair(codeParam);
+  } else if (token) {
+    enterConnectedMode();
+  }
+
+  function enterConnectedMode() {
+    pairingView.style.display = 'none';
+    bottomNav.style.display = 'flex';
+    statusBadge.classList.add('connected');
+    statusText.textContent = 'Connected';
+    infoDeviceId.textContent = deviceId || 'phone';
+    switchView('approvals');
+    startPolling();
+    connectSSE();
+  }
+
+  function unpair() {
+    if (confirm('Unpair this phone from Jarvis?')) {
+      fetch('/api/phone/unpair', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-oblivion-token': token
+        },
+        body: JSON.stringify({ device_id: deviceId })
+      }).finally(() => {
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(DEVICE_KEY);
+        window.location.href = '/phone';
+      });
+    }
+  }
+  unpairBtn.addEventListener('click', unpair);
+
+  // Approvals management
+  async function fetchApprovals() {
+    if (!token) return;
+    try {
+      const res = await fetch('/api/approvals?status=pending', {
+        headers: { 'x-oblivion-token': token }
+      });
+      if (res.status === 401) {
+        // Token revoked
+        localStorage.removeItem(STORAGE_KEY);
+        window.location.reload();
+        return;
+      }
+      if (!res.ok) return;
+      const list = await res.json();
+      renderApprovals(list);
+    } catch (e) {
+      console.warn('Approvals fetch error:', e);
+    }
+  }
+
+  function renderApprovals(list) {
+    const count = list.length;
+    if (count > 0) {
+      navApprovalCount.textContent = count;
+      navApprovalCount.style.display = 'block';
+      emptyApprovals.style.display = 'none';
+      approvalContainer.style.display = 'flex';
+    } else {
+      navApprovalCount.style.display = 'none';
+      emptyApprovals.style.display = 'flex';
+      approvalContainer.style.display = 'none';
+    }
+
+    approvalContainer.innerHTML = '';
+    list.forEach(item => {
+      const card = document.createElement('div');
+      card.className = 'approval-card';
+      const isHigh = item.risk_level === 'high' || item.tool_name === 'bash' || item.tool_name === 'remove_file';
+      card.innerHTML = `
+        <div class="approval-header">
+          <span class="approval-tool">${escapeHtml(item.tool_name || 'Tool Action')}</span>
+          <span class="risk-tag ${isHigh ? 'high' : ''}">${isHigh ? 'HIGH RISK' : 'LOW RISK'}</span>
+        </div>
+        <div class="approval-content">${escapeHtml(item.parameters || item.description || '')}</div>
+        <div class="approval-actions">
+          <button class="btn btn-approve" data-id="${item.id}">Approve</button>
+          <button class="btn btn-deny" data-id="${item.id}">Deny</button>
+        </div>
+      `;
+      card.querySelector('.btn-approve').addEventListener('click', () => resolveApproval(item.id, 'approved', card));
+      card.querySelector('.btn-deny').addEventListener('click', () => resolveApproval(item.id, 'rejected', card));
+      approvalContainer.appendChild(card);
+    });
+  }
+
+  async function resolveApproval(id, decision, cardElement) {
+    try {
+      cardElement.style.opacity = '0.5';
+      cardElement.style.pointerEvents = 'none';
+      const res = await fetch(`/api/approvals/${id}/resolve`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-oblivion-token': token
+        },
+        body: JSON.stringify({ decision })
+      });
+      if (res.ok) {
+        if (navigator.vibrate) navigator.vibrate(50);
+        cardElement.remove();
+        fetchApprovals();
+      } else {
+        cardElement.style.opacity = '1';
+        cardElement.style.pointerEvents = 'auto';
+      }
+    } catch (e) {
+      cardElement.style.opacity = '1';
+      cardElement.style.pointerEvents = 'auto';
+    }
+  }
+
+  function startPolling() {
+    fetchApprovals();
+    if (pollInterval) clearInterval(pollInterval);
+    pollInterval = setInterval(fetchApprovals, 2500);
+  }
+
+  // SSE Live Feed
+  function connectSSE() {
+    if (eventSource) eventSource.close();
+    eventSource = new EventSource(`/api/oblivion/events?t=${encodeURIComponent(token)}`);
+    eventSource.onmessage = (e) => {
+      try {
+        const payload = JSON.parse(e.data);
+        if (payload.event === 'text' && payload.text) {
+          appendMessage('agent', payload.text);
+        } else if (payload.event === 'approval_needed' || payload.event === 'pending_approval') {
+          fetchApprovals();
+        }
+      } catch (err) {}
+    };
+  }
+
+  // Chat messaging
+  function appendMessage(role, text) {
+    const el = document.createElement('div');
+    el.className = `msg ${role}`;
+    el.textContent = text;
+    chatMessages.appendChild(el);
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+  }
+
+  async function sendMessage(text) {
+    if (!text.trim() || !token) return;
+    appendMessage('user', text);
+    chatInput.value = '';
+    try {
+      await fetch('/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-oblivion-token': token
+        },
+        body: JSON.stringify({ message: text })
+      });
+    } catch (e) {
+      appendMessage('agent', 'Error sending instruction: ' + e.message);
+    }
+  }
+
+  sendBtn.addEventListener('click', () => sendMessage(chatInput.value));
+  chatInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') sendMessage(chatInput.value);
+  });
+
+  // Push to Talk (MediaRecorder + Web Speech Audio)
+  async function startRecording() {
+    if (isRecording) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioChunks = [];
+      mediaRecorder = new MediaRecorder(stream);
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data.size > 0) audioChunks.push(e.data);
+      };
+      mediaRecorder.onstop = uploadAudio;
+      mediaRecorder.start();
+      isRecording = true;
+      pttBtn.classList.add('recording');
+      pttHint.textContent = 'Listening... Release to send';
+      if (navigator.vibrate) navigator.vibrate(30);
+    } catch (err) {
+      alert('Microphone permission required for push-to-talk.');
+    }
+  }
+
+  function stopRecording() {
+    if (!isRecording || !mediaRecorder) return;
+    mediaRecorder.stop();
+    isRecording = false;
+    pttBtn.classList.remove('recording');
+    pttHint.textContent = 'Transcribing voice...';
+    mediaRecorder.stream.getTracks().forEach(t => t.stop());
+  }
+
+  async function uploadAudio() {
+    const blob = new Blob(audioChunks, { type: 'audio/wav' });
+    try {
+      const formData = new FormData();
+      formData.append('audio', blob, 'speech.wav');
+      const res = await fetch('/api/voice/transcribe', {
+        method: 'POST',
+        headers: { 'x-oblivion-token': token },
+        body: formData
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.text && data.text.trim()) {
+          sendMessage(data.text);
+        }
+      }
+    } catch (e) {
+      console.warn('Voice transcribe error:', e);
+    } finally {
+      pttHint.textContent = 'Hold or tap to speak';
+    }
+  }
+
+  // Pointer / Touch events for PTT
+  pttBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    startRecording();
+  });
+  window.addEventListener('pointerup', () => {
+    if (isRecording) stopRecording();
+  });
+
+  function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str;
+    return div.innerHTML;
+  }
+})();
+</script>
+</body>
+</html>

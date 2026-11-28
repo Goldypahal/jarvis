@@ -653,6 +653,67 @@ pub async fn handle_command(
                 _ => "Unknown eval subcommand. Usage: /eval [report [days]|save <run_id>|failed|saved]".to_string(),
             }
         }
+        "phone" => {
+            let mgr = crate::phone::PhoneManager::new(None);
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            let subcmd = parts.first().copied().unwrap_or("pair");
+
+            match subcmd {
+                "pair" | "qr" => {
+                    let ip = crate::phone::PhoneManager::local_ip();
+                    let base_url = format!("http://{ip}:7878");
+                    match mgr.create_pairing(&base_url) {
+                        Ok((session, url, _, term_qr)) => {
+                            let mut out = String::new();
+                            out.push_str("Scan this QR code with your mobile camera:\n\n");
+                            out.push_str(&term_qr);
+                            out.push_str(&format!(
+                                "\n\nPairing link: {url}\nPairing code: {} (valid for 15m)\n",
+                                session.code
+                            ));
+                            out
+                        }
+                        Err(e) => format!("Failed to generate pairing QR code: {e:#}"),
+                    }
+                }
+                "status" | "list" => {
+                    let ip = crate::phone::PhoneManager::local_ip();
+                    let st = mgr.status(&format!("http://{ip}:7878"));
+                    let mut lines = vec![
+                        format!("Phone Link Status (Local LAN IP: {})", st.local_ip),
+                        format!("Paired devices: {}", st.paired_devices_count),
+                    ];
+                    if let Some(code) = st.active_pairing_code {
+                        lines.push(format!("Active pairing code: {code}"));
+                    }
+                    if !st.devices.is_empty() {
+                        lines.push("\nPAIRED DEVICES:".to_string());
+                        lines.push(format!("{:<16} {:<20} {:<25}", "ID", "NAME", "PAIRED AT"));
+                        lines.push("-".repeat(65));
+                        for d in st.devices {
+                            lines.push(format!(
+                                "{:<16} {:<20} {:<25}",
+                                d.id,
+                                d.name,
+                                d.paired_at.format("%Y-%m-%d %H:%M")
+                            ));
+                        }
+                    }
+                    lines.join("\n")
+                }
+                "unpair" => {
+                    let dev_id = parts.get(1).copied().unwrap_or("");
+                    if dev_id.is_empty() {
+                        "Usage: /phone unpair <device_id>".to_string()
+                    } else if mgr.unpair_device(dev_id) {
+                        format!("✓ Unpaired device '{dev_id}'.")
+                    } else {
+                        format!("Device '{dev_id}' not found.")
+                    }
+                }
+                _ => "Usage: /phone [pair|status|unpair <device_id>]".to_string(),
+            }
+        }
         "session" => format!("Session {}", agent.session.id),
         "workspace" | "cd" => {
             if arg.is_empty() {
@@ -1988,6 +2049,53 @@ mod tests {
             .unwrap();
         if let Command::Done(txt) = res {
             assert!(txt.contains("No recent failed") || txt.contains("RUN ID"));
+        } else {
+            panic!("expected Command::Done");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phone_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tx, _rx) = crate::app::channels();
+        let approvals = crate::app::Approvals::new(tx);
+        let tools = oblivion_tools::ToolBox::new(
+            tmp.path(),
+            oblivion_tools::Shell::Cmd,
+            tmp.path().join(".snap"),
+        );
+        let mut a = Agent::new(
+            oblivion_providers::Router::new(vec![]),
+            tools,
+            approvals.approver(),
+            ApprovalMode::Ask,
+            10,
+            "system".into(),
+        );
+
+        let skills = SkillSet::default();
+        let hub = McpHub::new(vec![]);
+        let mut sink = |_e: AgentEvent| {};
+
+        // 1. /phone pair outputs terminal QR and pairing link
+        let res = handle_command(&mut a, &skills, &hub, None, "phone pair", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Scan this QR code"));
+            assert!(txt.contains("Pairing link:"));
+            assert!(txt.contains("Pairing code:"));
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 2. /phone status shows local LAN IP and devices count
+        let res = handle_command(&mut a, &skills, &hub, None, "phone status", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Phone Link Status"));
+            assert!(txt.contains("Paired devices:"));
         } else {
             panic!("expected Command::Done");
         }
