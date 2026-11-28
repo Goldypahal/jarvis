@@ -4,7 +4,7 @@ The agent ticks items here as it finishes them: `- [x] item — 2026-11-18, <com
 Blocked items stay unticked with `BLOCKED (...)`. Problem IDs refer to `ANALYSIS_AND_ROADMAP.md`.
 Split any item that turns out bigger than about 400 changed lines.
 
-Current milestone: **Month 9 — parallel agents, hooks, gallery** · Branch: `roadmap/m9`
+Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `roadmap/m10`
 
 ---
 
@@ -110,7 +110,7 @@ Current milestone: **Month 9 — parallel agents, hooks, gallery** · Branch: `r
 - [x] Hooks before/after tool calls — 2026-11-23, 2da8ff3, cargo test: 302 passed; pytest: 99 passed; clippy: 0 warnings; cargo fmt: clean; pre/post tool hooks in config, block/warn failure modes, env context, /hooks CLI commands
 - [x] Skill and connector gallery with permission preview — 2026-11-28, e37eb50, cargo test: 310 passed; pytest: 100 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; desktop gallery modal, tabs (all/skills/connectors/installed), search, permission preview breakdown, install/update/remove REST API and /gallery CLI commands verified in light and dark themes
 - [x] One-click "save failed run as eval"; weekly pass-rate report — 2026-11-28, ed05e54, cargo test: 312 passed; pytest: 101 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; self-improvement loop with one-click eval saving from failed traces, weekly report per model and skill, CLI --save-eval/--eval-report and /eval commands, REST API, desktop modal and chat one-click buttons verified
-- [ ] Milestone check
+- [x] Milestone check — 2026-11-28, cargo test: 315 passed (3/3 milestone_month9_check); pytest: 101 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; verified 3 parallel worktree subagents fixing 3 distinct issues simultaneously and merging from review screen, hook pre/post blocking and warning enforcement, gallery permission preview and installation, self-improvement loop with one-click eval saving and weekly pass-rate reports
 
 ## Month 10 — phone, polish, release → v2.0
 - [ ] Phone web app with QR pairing, approvals and voice
@@ -287,18 +287,34 @@ Current milestone: **Month 9 — parallel agents, hooks, gallery** · Branch: `r
   - `python -m pytest -q tests`: 98 passed, 0 failed
   - `node --check`: clean on all static JS files
 
-## Notes for next session
-<!-- Surprises about the code, environment quirks, things the next session must know. -->
-- Month 8 is complete and ready to merge into main.
-- Next milestone: Month 9 — parallel agents, hooks, gallery (`roadmap/m9` branch).
-- First item of Month 9: "Write-capable sub-agents in git worktrees with a review/merge screen".
-- Quality gates status:
-  - `cargo test --workspace`: 295 passed, 0 failed
+### Month 9 Summary (2026-11-28)
+- Items done:
+  - Write-capable sub-agents in git worktrees with a review/merge screen: parallel worktree manager, isolated git worktrees, unified diff inspection, /review and /worktrees commands, REST endpoints, and desktop Review modal (2091d98).
+  - Hooks before/after tool calls: PreTool and PostTool hook lifecycle, config schema, blocking vs warning failure modes, environment variable propagation, and /hooks CLI commands (2da8ff3).
+  - Skill and connector gallery with permission preview: desktop gallery modal, tabs (all/skills/connectors/installed), search, security permission preview breakdown (filesystem, network, shell, keys), install/update/remove REST API and /gallery CLI commands (e37eb50).
+  - One-click "save failed run as eval" and weekly pass-rate report: self-improvement loop with automated eval case generation from failed traces, weekly report per model and skill, CLI --save-eval and --eval-report flags, REST endpoints, desktop analytics modal, and chat inline save buttons (ed05e54).
+  - Milestone check: verified 3 subagents concurrently fixing 3 bugs in isolated worktrees and merging cleanly, hook pre/post blocking and warning enforcement, gallery permission preview and installation, self-improvement loop in `milestone_month9_check.rs`.
+- Gate results:
+  - `cargo test --workspace`: 315 passed, 0 failed (61 unit + 3 milestone_month9 + 5 milestone_sandbox + 4 milestone_automations + 4 milestone_documents + 3 milestone_v1 + 5 milestone_vision + 6 milestone_voice in oblivion-cli, 95 in oblivion-core, 14 in oblivion-mcp, 12 in oblivion-providers, 13 in oblivion-skills, 42 in oblivion-store, 48 in oblivion-tools)
   - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
   - `cargo fmt --all`: clean
-  - `python -m pytest -q tests`: 98 passed, 0 failed
+  - `python -m pytest -q tests`: 101 passed, 0 failed
+  - `node --check`: clean on all static JS files
+  - UI visual verification: verified with browser subagent across light & dark themes for gallery modal, review modal, and eval report modal.
+
+## Notes for next session
+<!-- Surprises about the code, environment quirks, things the next session must know. -->
+- Month 9 is complete and ready to merge into main.
+- Next milestone: Month 10 — phone, polish, release -> v2.0 (`roadmap/m10` branch).
+- First item of Month 10: "Phone web app with QR pairing, approvals and voice".
+- Quality gates status:
+  - `cargo test --workspace`: 315 passed, 0 failed
+  - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
+  - `cargo fmt --all`: clean
+  - `python -m pytest -q tests`: 101 passed, 0 failed
   - `node --check`: clean on all static JS files
 - Windows + PowerShell: no bash heredocs; quote paths with spaces.
+- If D: drive appears missing, run `Update-HostStorageCache` in PowerShell to re-mount disk 1.
 - Smart App Control has blocked Rust build scripts before; if a build fails with an
   "Application Control policy" error, mark the item BLOCKED (needs user) instead of retrying.
 - Groq free tier: about 8K tokens/minute and ~7K tokens per request; keep prompts small.
