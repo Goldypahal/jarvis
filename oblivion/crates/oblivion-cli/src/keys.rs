@@ -103,7 +103,13 @@ pub fn get_connector_key(connector: &str, token_env: Option<&str>) -> Option<(St
 
 pub fn delete_connector_key(connector: &str) -> Result<()> {
     let name = format!("mcp-{}", connector.trim());
-    delete(&name).or_else(|_| delete(connector))
+    let r1 = delete(&name);
+    let r2 = delete(connector);
+    if r1.is_ok() || r2.is_ok() {
+        Ok(())
+    } else {
+        r1
+    }
 }
 
 #[allow(dead_code)]
@@ -126,7 +132,8 @@ mod tests {
 
     #[test]
     fn test_connector_key_lifecycle() {
-        let name = "test-connector-lifecycle";
+        let name_str = format!("test-conn-lifecycle-{}", std::process::id());
+        let name = &name_str;
         // Delete any existing
         let _ = delete_connector_key(name);
 

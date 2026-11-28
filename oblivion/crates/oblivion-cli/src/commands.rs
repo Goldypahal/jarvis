@@ -2168,6 +2168,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_trace_command() {
+        let _env_guard = crate::trace::TEST_ENV_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
         let traces_dir = tmp.path().join("traces");
         std::fs::create_dir_all(&traces_dir).unwrap();
@@ -2228,5 +2229,6 @@ mod tests {
         } else {
             panic!("expected Command::Done");
         }
+        std::env::remove_var("OBLIVION_TRACES_DIR");
     }
 }

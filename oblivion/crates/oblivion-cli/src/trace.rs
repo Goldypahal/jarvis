@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_TRACE_FILES: usize = 50;
 pub const MAX_TRACE_BYTES: u64 = 5 * 1024 * 1024; // 5 MB
 
+pub static TEST_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TraceEntry {

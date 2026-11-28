@@ -7185,7 +7185,7 @@ mod live {
         assert_eq!(removed.status, "available");
     }
 
-    static TEST_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    use crate::trace::TEST_ENV_LOCK;
 
     #[tokio::test]
     async fn web_evals_api_endpoints() {

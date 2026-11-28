@@ -31,6 +31,16 @@ Jarvis is an executive personal desktop interface powered by **Oblivion**, an au
 - **Rust stable 1.82+** (cargo)
 - **Windows 11 / Linux / macOS**
 
+## Documentation Guides
+
+Comprehensive guides for operators and developers:
+
+- 📦 [**Installation Guide**](docs/INSTALL.md) — System requirements, WiX installer, building from source, autostart and health checks.
+- ⏱️ [**Your First Hour**](docs/FIRST_HOUR.md) — Step-by-step walkthrough of 5 core task types: coding, documents, voice/phone, automations, and vision.
+- 🛡️ [**Safety & Security Model**](docs/SAFETY_MODEL.md) — Defense-in-depth architecture: taint tracking (S7), Win32 Job Object sandbox (S5), secrets scanner, network allow list, and approvals.
+- 🧩 [**Writing a Skill**](docs/WRITING_A_SKILL.md) — Skill layout, YAML frontmatter, permission declarations, lifecycle hooks, and Gallery publishing.
+- 🔌 [**Adding a Connector**](docs/ADDING_A_CONNECTOR.md) — Model Context Protocol (MCP) integration, presets, Windows Credential Manager keyring storage, and custom servers.
+
 ## Getting Started
 
 Follow this single, standard path to run Jarvis and Oblivion:
