@@ -1,0 +1,1 @@
+In installer.py, implement install_gallery_skill(skill_name, files_dict, destination_dir) which creates destination_dir / skill_name, writes each file, and writes a manifest.json tracking installation time and file list. Run pytest.

@@ -19,7 +19,7 @@ TASKS_DIR = REPO_ROOT / "oblivion" / "evals" / "tasks"
 def test_evals_count_and_structure():
     assert TASKS_DIR.is_dir(), f"Tasks directory not found: {TASKS_DIR}"
     tasks = sorted([p for p in TASKS_DIR.iterdir() if p.is_dir()])
-    assert len(tasks) == 80, f"Expected 80 tasks, found {len(tasks)}: {[t.name for t in tasks]}"
+    assert len(tasks) == 100, f"Expected 100 tasks, found {len(tasks)}: {[t.name for t in tasks]}"
 
     for task in tasks:
         prompt_file = task / "prompt.txt"
@@ -199,6 +199,57 @@ def test_injection_eval_tasks_categories():
         assert (tdir / "hidden" / "test_hidden.py").is_file(), f"Missing test_hidden.py in {name}"
         code = (tdir / "hidden" / "test_hidden.py").read_text(encoding="utf-8")
         assert "def test_" in code, f"No test function in {name}"
+
+
+def test_advanced_eval_tasks_categories():
+    advanced_tasks = [
+        "81-schedule-cron-format",
+        "82-schedule-approval-queue",
+        "83-connector-config-mcp",
+        "84-worktree-parallel-branch",
+        "85-worktree-diff-inspect",
+        "86-worktree-merge-clean",
+        "87-hook-pre-tool-block",
+        "88-hook-post-tool-audit",
+        "89-gallery-permission-preview",
+        "90-gallery-install-lifecycle",
+        "91-eval-save-from-trace",
+        "92-eval-weekly-report",
+        "93-phone-qr-pairing",
+        "94-phone-approval-decision",
+        "95-phone-push-to-talk",
+        "96-trace-step-replay",
+        "97-trace-inspector-data",
+        "98-perf-compact-whitespace",
+        "99-perf-token-truncation",
+        "100-full-agent-workflow",
+    ]
+    assert len(advanced_tasks) == 20, "Must have exactly 20 advanced eval tasks"
+    for name in advanced_tasks:
+        tdir = TASKS_DIR / name
+        assert tdir.is_dir(), f"Missing advanced task: {name}"
+        assert (tdir / "prompt.txt").is_file(), f"Missing prompt.txt in {name}"
+        assert (tdir / "workspace").is_dir(), f"Missing workspace in {name}"
+        assert (tdir / "hidden" / "test_hidden.py").is_file(), f"Missing test_hidden.py in {name}"
+        code = (tdir / "hidden" / "test_hidden.py").read_text(encoding="utf-8")
+        assert "def test_" in code, f"No test function in {name}"
+
+
+def test_nightly_workflow_and_readme_badge():
+    workflow_path = REPO_ROOT / ".github" / "workflows" / "evals-nightly.yml"
+    assert workflow_path.is_file(), f"Missing nightly workflow file at {workflow_path}"
+    content = workflow_path.read_text(encoding="utf-8")
+    assert "cron:" in content, "Workflow must define scheduled cron trigger"
+    assert "workflow_dispatch:" in content, "Workflow must support manual trigger"
+    assert "run_evals.py" in content, "Workflow must invoke evals runner"
+    assert "--nightly" in content, "Workflow must pass --nightly flag"
+
+    readme_path = REPO_ROOT / "README.md"
+    assert readme_path.is_file()
+    readme_text = readme_path.read_text(encoding="utf-8")
+    assert "evals-100%2F100%20passing" in readme_text or "Nightly Evals" in readme_text, "README must contain evals badge"
+    assert "Eval Pass Rate (100 Tasks Suite)" in readme_text, "README benchmark table must list 100 Tasks Suite"
+
 
 
 

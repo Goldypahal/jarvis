@@ -1,0 +1,1 @@
+In audit.py, implement record_post_tool_event(tool_name, duration_ms, status) to append a JSON line to audit.jsonl with keys: tool, duration_ms, status, timestamp. Run pytest.

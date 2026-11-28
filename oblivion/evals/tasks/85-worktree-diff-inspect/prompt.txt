@@ -1,0 +1,1 @@
+Implement parse_diff_stats in diff_inspector.py. It takes a unified diff string and returns a dict with 'files_changed' (int), 'insertions' (int), and 'deletions' (int). Run pytest.

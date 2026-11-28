@@ -1,0 +1,1 @@
+In gallery.py, implement summarize_permissions(manifest: dict) -> dict. It should return {'filesystem': list, 'network': list, 'shell': bool, 'risk_level': str ('safe' if no shell and no network, 'high' if shell is True, 'medium' otherwise)}. Run pytest.

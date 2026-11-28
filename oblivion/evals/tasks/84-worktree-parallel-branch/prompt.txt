@@ -1,0 +1,1 @@
+In worktree.py, implement create_worktree_record(task_id, branch_prefix) returning an isolated worktree record with id, branch_name ('{branch_prefix}/{task_id}'), path, and state 'active'. Run pytest.

@@ -1,0 +1,7 @@
+{
+  "github": {
+    "command": "mcp-github",
+    "args": ["--org", "my-org"],
+    "api_key": "ENV:GITHUB_TOKEN"
+  }
+}

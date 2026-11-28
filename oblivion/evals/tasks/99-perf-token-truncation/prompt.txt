@@ -1,0 +1,1 @@
+In truncator.py, implement truncate_middle(text: str, max_chars: int, marker: str = '... [truncated] ...') -> str. If len(text) <= max_chars, return text intact. Otherwise return prefix + marker + suffix such that total length <= max_chars. Run pytest.

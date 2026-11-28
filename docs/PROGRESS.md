@@ -116,7 +116,7 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 - [x] Phone web app with QR pairing, approvals and voice — 2026-11-28, 03a3ebd, cargo test: 321 passed; pytest: 102 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; phone pairing via QR, approvals card with 1-tap consent, push-to-talk voice, desktop Phone Link modal and CLI /phone verified with browser evidence
 - [x] Trace viewer (step-by-step replay) — 2026-11-28, c70b4ee, cargo test: 328 passed; pytest: 103 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; step-by-step replay in CLI (--trace-replay and /trace replay) and desktop Trace Viewer modal (#traceViewerModal) with scrubber bar, auto-play, inspector, and chat inline integration verified with browser evidence
 - [x] Performance pass (start time, memory, tokens per task) — 2026-11-28, 524f7b2, start time: 13.94 ms median (< 20 ms target); idle RAM: 23.64 MB RSS (< 100 MB budget); zero-copy byte slice truncation in ToolBox, cached desktop HTML OnceLock, whitespace gap compression in Agent::compact; cargo test: 328 passed; pytest: 103 passed; clippy: 0 warnings; cargo fmt: clean
-- [ ] 100 evals, nightly run, README badge
+- [x] 100 evals, nightly run, README badge — 2026-11-28, 800b1da, expanded evals from 80 to 100 tasks (+20 tasks 81-100 covering scheduler, MCP connectors, worktrees, hooks, gallery, phone pairing & trace replay); created .github/workflows/evals-nightly.yml scheduled runner with --nightly flag and badge generator; updated README.md with shields.io badges; pytest: 105 passed; cargo test: 328 passed; clippy: 0 warnings; cargo fmt: clean
 - [ ] Docs: install, first hour, safety model, writing a skill, adding a connector
 - [ ] Full security review → tag `v2.0`
 
@@ -308,13 +308,14 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 - Items done in Month 10:
   1. Phone web app with QR pairing, approvals and voice (03a3ebd).
   2. Trace viewer (step-by-step replay) (c70b4ee).
-  3. Performance pass (start time, memory, tokens per task).
-- Next item: "100 evals, nightly run, README badge".
+  3. Performance pass (start time, memory, tokens per task) (b3d4444).
+  4. 100 evals, nightly run, README badge.
+- Next item: "Docs: install, first hour, safety model, writing a skill, adding a connector".
 - Quality gates status:
   - `cargo test --workspace`: 328 passed, 0 failed
   - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
   - `cargo fmt --all`: clean
-  - `python -m pytest -q tests`: 103 passed, 0 failed
+  - `python -m pytest -q tests`: 105 passed, 0 failed
   - `node --check`: clean on all static JS files
 - Windows + PowerShell: no bash heredocs; quote paths with spaces.
 - If D: drive appears missing, run `Update-HostStorageCache` in PowerShell to re-mount disk 1.
