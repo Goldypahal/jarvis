@@ -4,6 +4,7 @@ mod app;
 pub mod autostart;
 mod commands;
 pub mod connectors;
+pub mod gallery;
 mod keys;
 pub mod schedule_runner;
 pub mod screen;

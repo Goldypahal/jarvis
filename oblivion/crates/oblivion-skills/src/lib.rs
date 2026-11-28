@@ -21,7 +21,7 @@ use oblivion_tools::{Risk, ToolFuture, ToolProvider};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-pub use bundled::install_bundled;
+pub use bundled::{install_bundled, FILES};
 pub use install::{install_from_github, GithubSource};
 
 /// Where a skill was found. Later sources override earlier ones with the same name.

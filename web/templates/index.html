@@ -320,7 +320,7 @@
                     <button class="dock-app-btn" data-action="web" data-label="Web" aria-label="Web">
                         <div class="app-icon task-icon"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#ic-web)"/><circle cx="50" cy="50" r="29" fill="url(#ic-web-globe)"/><g fill="none" stroke="#fff" stroke-width="3" stroke-opacity=".92" stroke-linecap="round"><ellipse cx="50" cy="50" rx="12.5" ry="29"/><path d="M21 50h58M26 36q24 8 48 0M26 64q24-8 48 0"/></g><circle cx="50" cy="50" r="29" fill="none" stroke="#0a3fb0" stroke-opacity=".35" stroke-width="1"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#os-shine)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="1"/></svg></div>
                     </button>
-                    <button class="dock-app-btn" data-action="skills" data-label="Skills" aria-label="Skills">
+                    <button class="dock-app-btn" id="open-skills-dock-btn" data-action="skills" data-label="Skills" aria-label="Skills &amp; Gallery">
                         <div class="app-icon skill-icon"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#ic-skills)"/><path d="M25 28a5 5 0 0 1 5-5h41v50H30a5 5 0 0 0-5 5z" fill="#fff"/><path d="M25 78a5 5 0 0 1 5-5h41v5H30" fill="#ffd9ad"/><path d="M71 23v55" stroke="#e86a00" stroke-opacity=".25" stroke-width="2"/><path d="M48 33l3.6 8.4 8.4 3.6-8.4 3.6L48 57l-3.6-8.4-8.4-3.6 8.4-3.6z" fill="#ff8a00"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="url(#os-shine)"/><path d="M50 2C13 2 2 13 2 50s11 48 48 48 48-11 48-48S87 2 50 2z" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="1"/></svg></div>
                     </button>
                     <button class="dock-app-btn" data-action="mcp" data-label="Connectors" aria-label="Connectors">
@@ -1231,6 +1231,85 @@
     </div>
 
     <!-- ==========================================================================
+         5k. Skill & Connector Gallery Modal (#galleryModal) (Month 9)
+         ========================================================================== -->
+    <div id="galleryModal" class="split-modal-overlay">
+        <div class="split-window-frame gallery-window-frame">
+            <!-- Window Header Bar -->
+            <div class="split-frame-header">
+                <div class="traffic-lights">
+                    <button class="tl tl-close" id="close-gallery-modal-btn" title="Close"></button>
+                    <button class="tl tl-min" title="Minimize"></button>
+                    <button class="tl tl-max" title="Zoom"></button>
+                </div>
+                <div class="split-frame-title">Skill &amp; Connector Gallery</div>
+                <div class="schedules-header-actions">
+                    <span id="gallery-count-badge" class="split-frame-badge">0 items</span>
+                    <button id="gallery-refresh-btn" class="mem-btn" type="button">↻ Refresh</button>
+                </div>
+            </div>
+
+            <!-- Gallery Window Body -->
+            <div class="gallery-window-body">
+                <div class="gallery-header-banner">
+                    <div class="banner-icon">🏛️</div>
+                    <div class="banner-text">
+                        <div class="banner-title">Skill &amp; Connector Marketplace</div>
+                        <div class="banner-sub">Browse, inspect security permissions, install, update, and manage skills and MCP connectors.</div>
+                    </div>
+                </div>
+
+                <!-- Gallery Navigation Bar & Search -->
+                <div class="gallery-toolbar">
+                    <div class="gallery-nav-tabs">
+                        <button class="gallery-tab-btn active" data-tab="all">All Items</button>
+                        <button class="gallery-tab-btn" data-tab="skill">Skills</button>
+                        <button class="gallery-tab-btn" data-tab="connector">Connectors (MCP)</button>
+                        <button class="gallery-tab-btn" data-tab="installed">Installed</button>
+                    </div>
+                    <div class="gallery-search-wrap">
+                        <input type="text" id="gallery-search-input" class="gallery-search-input" placeholder="Search skills, tools, and connectors...">
+                    </div>
+                </div>
+
+                <!-- Gallery Items Grid -->
+                <div class="gallery-list-scroll">
+                    <div id="gallery-cards-grid" class="gallery-cards-grid">
+                        <div class="connectors-empty-state">
+                            <div class="empty-icon">📦</div>
+                            <div class="empty-text">Loading catalog...</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================================================
+         5l. Permission Preview Modal (#permissionPreviewModal) (Month 9)
+         ========================================================================== -->
+    <div id="permissionPreviewModal" class="split-modal-overlay perm-preview-overlay">
+        <div class="split-window-frame perm-preview-window-frame">
+            <div class="split-frame-header">
+                <div class="traffic-lights">
+                    <button class="tl tl-close" id="close-perm-modal-btn" title="Close"></button>
+                </div>
+                <div class="split-frame-title" id="permission-preview-title">Permission Preview</div>
+                <div class="schedules-header-actions">
+                    <span id="permission-preview-sub" class="split-frame-badge">Security Preview</span>
+                </div>
+            </div>
+            <div class="perm-preview-body" id="permission-preview-body">
+                <!-- Injected via gallery.js -->
+            </div>
+            <div class="perm-preview-footer">
+                <button id="close-perm-footer-btn" class="mem-btn" type="button">Cancel</button>
+                <button id="perm-install-btn" class="mem-btn mem-btn-primary" type="button">Grant Permissions &amp; Install</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==========================================================================
          6. Oblivion panel (slides in from the right; see static/js/oblivion.js)
          ========================================================================== -->
     <aside id="ob-panel" class="ob-panel" aria-label="Oblivion assistant" aria-hidden="true">
@@ -1289,5 +1368,6 @@
     <script src="/static/js/approvals.js"></script>
     <script src="/static/js/connectors.js"></script>
     <script src="/static/js/review.js"></script>
+    <script src="/static/js/gallery.js"></script>
 </body>
 </html>

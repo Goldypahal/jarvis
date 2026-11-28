@@ -925,5 +925,95 @@ def test_oblivion_worktrees_bridge_endpoints(client, auth_headers, monkeypatch):
     assert r_rej.get_json()["status"] == "rejected"
 
 
+def test_oblivion_gallery_routes(client, auth_headers, monkeypatch):
+    """Test /api/oblivion/gallery* proxy routes with authentication and mock responses."""
+    class FakeGalleryBridge:
+        def request(self, method, path, body=None, timeout=30):
+            if path == "/api/gallery" and method == "GET":
+                return 200, json.dumps([
+                    {
+                        "id": "skill:security-review",
+                        "item_type": "skill",
+                        "name": "security-review",
+                        "display_name": "Security Review",
+                        "description": "Scan code for vulnerabilities",
+                        "category": "Code Quality",
+                        "version": "1.0.0",
+                        "status": "available",
+                        "permissions": [{"category": "Filesystem", "name": "Read", "description": "Read files", "level": "safe"}]
+                    },
+                    {
+                        "id": "connector:github",
+                        "item_type": "connector",
+                        "name": "github",
+                        "display_name": "GitHub",
+                        "description": "GitHub MCP Connector",
+                        "category": "Integration",
+                        "version": "1.0.0",
+                        "status": "installed",
+                        "permissions": [{"category": "Network", "name": "API Endpoint", "description": "api.githubcopilot.com", "level": "moderate"}]
+                    }
+                ]), "application/json"
+            elif path == "/api/gallery/skill:security-review/permissions" and method == "GET":
+                return 200, json.dumps([
+                    {"category": "Filesystem", "name": "Read Workspace Files", "description": "Read only", "level": "safe"}
+                ]), "application/json"
+            elif path == "/api/gallery/skill:security-review/install" and method == "POST":
+                return 200, json.dumps({
+                    "id": "skill:security-review",
+                    "status": "installed"
+                }), "application/json"
+            elif path == "/api/gallery/skill:security-review/update" and method == "POST":
+                return 200, json.dumps({
+                    "id": "skill:security-review",
+                    "status": "installed"
+                }), "application/json"
+            elif path == "/api/gallery/skill:security-review/remove" and method == "POST":
+                return 200, json.dumps({
+                    "id": "skill:security-review",
+                    "status": "available"
+                }), "application/json"
+            return 404, json.dumps({"error": "not found"}), "application/json"
+
+    monkeypatch.setitem(app.config, "OBLIVION_BRIDGE", FakeGalleryBridge())
+
+    # Unauthorized calls return 403
+    assert client.get("/api/oblivion/gallery").status_code == 403
+    assert client.get("/api/oblivion/gallery/skill:security-review/permissions").status_code == 403
+    assert client.post("/api/oblivion/gallery/skill:security-review/install").status_code == 403
+    assert client.post("/api/oblivion/gallery/skill:security-review/update").status_code == 403
+    assert client.post("/api/oblivion/gallery/skill:security-review/remove").status_code == 403
+
+    # Authorized GET list
+    r_list = client.get("/api/oblivion/gallery", headers=auth_headers)
+    assert r_list.status_code == 200
+    items = r_list.get_json()
+    assert len(items) == 2
+    assert items[0]["name"] == "security-review"
+    assert items[1]["name"] == "github"
+
+    # Authorized GET permissions preview
+    r_perms = client.get("/api/oblivion/gallery/skill:security-review/permissions", headers=auth_headers)
+    assert r_perms.status_code == 200
+    perms = r_perms.get_json()
+    assert len(perms) == 1
+    assert perms[0]["level"] == "safe"
+
+    # Authorized POST install
+    r_inst = client.post("/api/oblivion/gallery/skill:security-review/install", headers=auth_headers)
+    assert r_inst.status_code == 200
+    assert r_inst.get_json()["status"] == "installed"
+
+    # Authorized POST update
+    r_upd = client.post("/api/oblivion/gallery/skill:security-review/update", headers=auth_headers)
+    assert r_upd.status_code == 200
+    assert r_upd.get_json()["status"] == "installed"
+
+    # Authorized POST remove
+    r_rem = client.post("/api/oblivion/gallery/skill:security-review/remove", headers=auth_headers)
+    assert r_rem.status_code == 200
+    assert r_rem.get_json()["status"] == "available"
+
+
 def false_or_true(val):
     return val

@@ -1240,6 +1240,66 @@ def register(app, bridge=None, allowed_port=None, token=None):
         code, text, ct = b.request("POST", path)
         return Response(text, status=code, mimetype=ct)
 
+    # ---------- gallery (skills and connectors) (Month 9) ----------
+
+    @app.route("/api/oblivion/gallery", methods=["GET"])
+    @app.route("/api/gallery", methods=["GET"])
+    def oblivion_gallery():
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = "/api/gallery"
+        q = request.query_string.decode("utf-8")
+        if q:
+            path = f"{path}?{q}"
+        code, text, ct = b.request("GET", path)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/gallery/<path:item_id>/permissions", methods=["GET"])
+    @app.route("/api/gallery/<path:item_id>/permissions", methods=["GET"])
+    def oblivion_gallery_permissions(item_id):
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = f"/api/gallery/{item_id}/permissions"
+        code, text, ct = b.request("GET", path)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/gallery/<path:item_id>/install", methods=["POST"])
+    @app.route("/api/gallery/<path:item_id>/install", methods=["POST"])
+    def oblivion_gallery_install(item_id):
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = f"/api/gallery/{item_id}/install"
+        code, text, ct = b.request("POST", path)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/gallery/<path:item_id>/update", methods=["POST"])
+    @app.route("/api/gallery/<path:item_id>/update", methods=["POST"])
+    def oblivion_gallery_update(item_id):
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = f"/api/gallery/{item_id}/update"
+        code, text, ct = b.request("POST", path)
+        return Response(text, status=code, mimetype=ct)
+
+    @app.route("/api/oblivion/gallery/<path:item_id>/remove", methods=["POST"])
+    @app.route("/api/gallery/<path:item_id>/remove", methods=["POST"])
+    def oblivion_gallery_remove(item_id):
+        sec = check_security()
+        if sec:
+            return sec
+        b = get_bridge()
+        path = f"/api/gallery/{item_id}/remove"
+        code, text, ct = b.request("POST", path)
+        return Response(text, status=code, mimetype=ct)
+
     return bridge
 
 

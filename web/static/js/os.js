@@ -23,7 +23,8 @@
         files: "filesModal",
         terminal: "splitModal",
         web: "splitModal",
-        skills: "splitModal",
+        skills: "galleryModal",
+        gallery: "galleryModal",
         mcp: "splitModal",
         schedules: "schedulesModal",
         approvals: "approvalsModal",
@@ -105,7 +106,7 @@
                 bounce(b);
             }, true);
         });
-        const watched = ["memoryModal", "sessionsModal", "modelsModal", "filesModal", "splitModal", "ob-panel", "schedulesModal", "approvalsModal", "connectorsModal", "reviewModal"]
+        const watched = ["memoryModal", "sessionsModal", "modelsModal", "filesModal", "splitModal", "ob-panel", "schedulesModal", "approvalsModal", "connectorsModal", "reviewModal", "galleryModal"]
             .map($)
             .filter(Boolean);
         const obs = new MutationObserver(refreshDots);

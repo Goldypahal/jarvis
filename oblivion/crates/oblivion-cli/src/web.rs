@@ -839,6 +839,41 @@ pub fn router(state: WebState) -> Router {
             "/api/oblivion/worktrees/{id}/reject",
             post(reject_worktree_handler),
         )
+        // Skill & Connector Gallery (Month 9)
+        .route("/api/gallery", get(list_gallery_handler))
+        .route("/api/oblivion/gallery", get(list_gallery_handler))
+        .route(
+            "/api/gallery/{id}/permissions",
+            get(get_gallery_permissions_handler),
+        )
+        .route(
+            "/api/oblivion/gallery/{id}/permissions",
+            get(get_gallery_permissions_handler),
+        )
+        .route(
+            "/api/gallery/{id}/install",
+            post(install_gallery_item_handler),
+        )
+        .route(
+            "/api/oblivion/gallery/{id}/install",
+            post(install_gallery_item_handler),
+        )
+        .route(
+            "/api/gallery/{id}/update",
+            post(update_gallery_item_handler),
+        )
+        .route(
+            "/api/oblivion/gallery/{id}/update",
+            post(update_gallery_item_handler),
+        )
+        .route(
+            "/api/gallery/{id}/remove",
+            post(remove_gallery_item_handler),
+        )
+        .route(
+            "/api/oblivion/gallery/{id}/remove",
+            post(remove_gallery_item_handler),
+        )
         .with_state(state)
 }
 
@@ -3689,6 +3724,139 @@ async fn spawn_worktree_handler(
     }
 }
 
+async fn list_gallery_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+) -> Result<Json<Vec<crate::gallery::GalleryItem>>, StatusCode> {
+    if !st.authorized(&headers, &q_map) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let config_path = st.config_file_path();
+    let config = if config_path.exists() {
+        oblivion_core::config::Config::load(&config_path).unwrap_or_default()
+    } else {
+        oblivion_core::config::Config::default()
+    };
+    let home = oblivion_core::config::home_dir();
+    let mut items = crate::gallery::list_gallery_items(&home, &config);
+
+    if let Some(t) = q_map.get("type") {
+        items.retain(|i| i.item_type.eq_ignore_ascii_case(t));
+    }
+    if let Some(s) = q_map.get("status") {
+        items.retain(|i| i.status.eq_ignore_ascii_case(s));
+    }
+    if let Some(q) = q_map.get("q") {
+        let q_lower = q.to_lowercase();
+        items.retain(|i| {
+            i.name.to_lowercase().contains(&q_lower)
+                || i.display_name.to_lowercase().contains(&q_lower)
+                || i.description.to_lowercase().contains(&q_lower)
+                || i.category.to_lowercase().contains(&q_lower)
+        });
+    }
+
+    Ok(Json(items))
+}
+
+async fn get_gallery_permissions_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<crate::gallery::PermissionPreview>>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let config_path = st.config_file_path();
+    let config = if config_path.exists() {
+        oblivion_core::config::Config::load(&config_path).unwrap_or_default()
+    } else {
+        oblivion_core::config::Config::default()
+    };
+    let home = oblivion_core::config::home_dir();
+    match crate::gallery::get_item_permissions(&id, &home, &config) {
+        Ok(perms) => Ok(Json(perms)),
+        Err(e) => Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn install_gallery_item_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::gallery::GalleryItem>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let config_path = st.config_file_path();
+    let home = oblivion_core::config::home_dir();
+    match crate::gallery::install_item(&id, &home, &config_path) {
+        Ok(item) => Ok(Json(item)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn update_gallery_item_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::gallery::GalleryItem>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let config_path = st.config_file_path();
+    let home = oblivion_core::config::home_dir();
+    match crate::gallery::update_item(&id, &home, &config_path) {
+        Ok(item) => Ok(Json(item)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
+async fn remove_gallery_item_handler(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q_map): Query<HashMap<String, String>>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::gallery::GalleryItem>, (StatusCode, Json<serde_json::Value>)> {
+    if !st.authorized(&headers, &q_map) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "unauthorized"})),
+        ));
+    }
+    let config_path = st.config_file_path();
+    let home = oblivion_core::config::home_dir();
+    match crate::gallery::remove_item(&id, &home, &config_path) {
+        Ok(item) => Ok(Json(item)),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )),
+    }
+}
+
 /// Bind 127.0.0.1:port, or any free port if that one is taken.
 pub async fn bind(port: u16) -> std::io::Result<(tokio::net::TcpListener, SocketAddr)> {
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
@@ -6399,5 +6567,127 @@ mod live {
             !wt4.path.exists(),
             "worktree directory must be removed on rejection"
         );
+    }
+
+    #[tokio::test]
+    async fn web_gallery_api_endpoints() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join(".oblivion");
+        std::fs::create_dir_all(&home).unwrap();
+        let config_path = home.join("oblivion.toml");
+        std::fs::write(&config_path, "").unwrap();
+
+        let store =
+            Arc::new(oblivion_store::Store::open(&tmp.path().join("test_gallery.db")).unwrap());
+        let (url, _seen) = crate::testkit::fake_server(vec![]).await;
+        let (_worker, controls, _events) = crate::testkit::worker(&url, tmp.path());
+
+        let bus = Arc::new(Bus::default());
+        let token = "test-gallery-token-123";
+        let state = WebState {
+            token: token.into(),
+            controls,
+            bus,
+            store: store.clone(),
+            ollama: None,
+            routing: Arc::new(std::sync::RwLock::new(
+                oblivion_core::config::RoutingSettings::default(),
+            )),
+            config_path: Some(config_path.clone()),
+            voice_transcriber: None,
+            voice_synthesizer: None,
+            wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scheduler: None,
+            worktree_manager: None,
+        };
+
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{}", addr);
+
+        // 1. Unauthorized check
+        let unauth = client
+            .get(format!("{base}/api/gallery"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Authorized list all
+        let res = client
+            .get(format!("{base}/api/gallery"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let items: Vec<crate::gallery::GalleryItem> = res.json().await.unwrap();
+        assert!(items.len() >= 20);
+        assert!(items.iter().any(|i| i.item_type == "skill"));
+        assert!(items.iter().any(|i| i.item_type == "connector"));
+
+        // 3. Filter by type=skill
+        let res_skills = client
+            .get(format!("{base}/api/gallery?type=skill"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_skills.status(), StatusCode::OK);
+        let skills: Vec<crate::gallery::GalleryItem> = res_skills.json().await.unwrap();
+        assert!(skills.iter().all(|i| i.item_type == "skill"));
+
+        // 4. Filter by type=connector
+        let res_conns = client
+            .get(format!("{base}/api/gallery?type=connector"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_conns.status(), StatusCode::OK);
+        let conns: Vec<crate::gallery::GalleryItem> = res_conns.json().await.unwrap();
+        assert!(conns.iter().all(|i| i.item_type == "connector"));
+
+        // 5. Inspect permissions preview
+        let res_perms = client
+            .get(format!(
+                "{base}/api/gallery/skill:security-review/permissions"
+            ))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_perms.status(), StatusCode::OK);
+        let perms: Vec<crate::gallery::PermissionPreview> = res_perms.json().await.unwrap();
+        assert!(!perms.is_empty());
+        assert!(perms.iter().any(|p| p.category == "Filesystem"));
+
+        // 6. Install (enable) connector
+        let res_inst = client
+            .post(format!("{base}/api/gallery/connector:github/install"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_inst.status(), StatusCode::OK);
+        let installed: crate::gallery::GalleryItem = res_inst.json().await.unwrap();
+        assert_eq!(installed.status, "installed");
+
+        // 7. Remove (disable) connector
+        let res_rem = client
+            .post(format!("{base}/api/gallery/connector:github/remove"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res_rem.status(), StatusCode::OK);
+        let removed: crate::gallery::GalleryItem = res_rem.json().await.unwrap();
+        assert_eq!(removed.status, "available");
     }
 }

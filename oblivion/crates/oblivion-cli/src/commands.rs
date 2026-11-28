@@ -106,6 +106,7 @@ pub const HELP: &str = "\
 /review        inspect and merge worktree sub-agents (/review list|diff <id>|merge <id>|reject <id>|spawn <name> <task>)
 /worktrees     alias for /review
 /hooks         show or toggle configured tool hooks (/hooks list|on|off)
+/gallery       browse and install skills & connectors (/gallery list|preview <n>|install <n>|update <n>|remove <n>)
 /skills        list skills; run one with /<skill-name> [request]
 /mcp           list MCP servers and their tools
 /exit          quit";
@@ -480,6 +481,91 @@ pub async fn handle_command(
                     }
                     lines.join("\n")
                 }
+            }
+        }
+        "gallery" => {
+            let home = oblivion_core::config::home_dir();
+            let cfg_path = oblivion_core::config::default_config_path();
+            let config = oblivion_core::Config::load(&cfg_path).unwrap_or_default();
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            let subcmd = parts.first().copied().unwrap_or("list");
+
+            match subcmd {
+                "list" => {
+                    let items = crate::gallery::list_gallery_items(&home, &config);
+                    if items.is_empty() {
+                        "Gallery is empty.".to_string()
+                    } else {
+                        let mut lines = Vec::new();
+                        lines.push(format!("{:<18} {:<10} {:<12} {:<10} DESCRIPTION", "NAME", "TYPE", "STATUS", "RISK"));
+                        lines.push("-".repeat(75));
+                        for item in items {
+                            let max_risk = if item.permissions.iter().any(|p| p.level == "risky") {
+                                "risky"
+                            } else if item.permissions.iter().all(|p| p.level == "safe") {
+                                "safe"
+                            } else {
+                                "moderate"
+                            };
+                            let d: String = item.description.chars().take(35).collect();
+                            lines.push(format!("{:<18} {:<10} {:<12} {:<10} {}", item.name, item.item_type, item.status, max_risk, d));
+                        }
+                        lines.push("\nCommands: /gallery preview <name> | /gallery install <name> | /gallery update <name> | /gallery remove <name>".into());
+                        lines.join("\n")
+                    }
+                }
+                "preview" => {
+                    let name = parts.get(1).copied().unwrap_or("");
+                    if name.is_empty() {
+                        "Usage: /gallery preview <name>".to_string()
+                    } else {
+                        match crate::gallery::get_item_permissions(name, &home, &config) {
+                            Ok(perms) => {
+                                let mut lines = Vec::new();
+                                lines.push(format!("Permissions preview for '{name}':"));
+                                for p in perms {
+                                    lines.push(format!("  [{}] {}: {}", p.level.to_uppercase(), p.name, p.description));
+                                }
+                                lines.join("\n")
+                            }
+                            Err(e) => format!("Error previewing permissions for '{name}': {e}"),
+                        }
+                    }
+                }
+                "install" => {
+                    let name = parts.get(1).copied().unwrap_or("");
+                    if name.is_empty() {
+                        "Usage: /gallery install <name>".to_string()
+                    } else {
+                        match crate::gallery::install_item(name, &home, &cfg_path) {
+                            Ok(item) => format!("Successfully installed {} '{}'.", item.item_type, item.name),
+                            Err(e) => format!("Error installing '{name}': {e}"),
+                        }
+                    }
+                }
+                "update" => {
+                    let name = parts.get(1).copied().unwrap_or("");
+                    if name.is_empty() {
+                        "Usage: /gallery update <name>".to_string()
+                    } else {
+                        match crate::gallery::update_item(name, &home, &cfg_path) {
+                            Ok(item) => format!("Successfully updated {} '{}'.", item.item_type, item.name),
+                            Err(e) => format!("Error updating '{name}': {e}"),
+                        }
+                    }
+                }
+                "remove" | "uninstall" => {
+                    let name = parts.get(1).copied().unwrap_or("");
+                    if name.is_empty() {
+                        "Usage: /gallery remove <name>".to_string()
+                    } else {
+                        match crate::gallery::remove_item(name, &home, &cfg_path) {
+                            Ok(item) => format!("Successfully removed {} '{}'.", item.item_type, item.name),
+                            Err(e) => format!("Error removing '{name}': {e}"),
+                        }
+                    }
+                }
+                _ => "Unknown gallery command. Usage: /gallery [list|preview <name>|install <name>|update <name>|remove <name>]".to_string(),
             }
         }
         "session" => format!("Session {}", agent.session.id),
@@ -1716,6 +1802,62 @@ mod tests {
         if let Command::Done(txt) = res {
             assert!(txt.contains("Tool hooks ENABLED."));
             assert!(a.hook_runner.settings.enabled);
+        } else {
+            panic!("expected Command::Done");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_gallery_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tx, _rx) = crate::app::channels();
+        let approvals = crate::app::Approvals::new(tx);
+        let tools = oblivion_tools::ToolBox::new(
+            tmp.path(),
+            oblivion_tools::Shell::Cmd,
+            tmp.path().join(".snap"),
+        );
+        let mut a = Agent::new(
+            oblivion_providers::Router::new(vec![]),
+            tools,
+            approvals.approver(),
+            ApprovalMode::Ask,
+            10,
+            "system".into(),
+        );
+
+        let skills = SkillSet::default();
+        let hub = McpHub::new(vec![]);
+        let mut sink = |_e: AgentEvent| {};
+
+        // 1. /gallery list shows skills and connectors
+        let res = handle_command(&mut a, &skills, &hub, None, "gallery list", &mut sink)
+            .await
+            .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("refactor"));
+            assert!(txt.contains("github"));
+            assert!(txt.contains("DESCRIPTION"));
+        } else {
+            panic!("expected Command::Done");
+        }
+
+        // 2. /gallery preview shows permission details
+        let res = handle_command(
+            &mut a,
+            &skills,
+            &hub,
+            None,
+            "gallery preview refactor",
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        if let Command::Done(txt) = res {
+            assert!(txt.contains("Permissions preview for 'refactor':"));
+            assert!(
+                txt.contains("Shell Command Execution") || txt.contains("Modify Workspace Files")
+            );
         } else {
             panic!("expected Command::Done");
         }
