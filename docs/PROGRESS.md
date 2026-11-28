@@ -321,6 +321,11 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 ## Notes for next session
 <!-- Surprises about the code, environment quirks, things the next session must know. -->
 - Milestone v2.0 ("Best local assistant") is 100% complete and tagged `v2.0` on `main`.
+- Remote git push: BLOCKED (needs user) on GitHub Push Protection URLs. GitHub blocked push of past test fixtures (dummy Slack/Stripe test strings from commit `07ed36e`/`bb8a7ec` used in secrets scanner tests). To unblock push:
+  1. https://github.com/Goldypahal/jarvis/security/secret-scanning/unblock-secret/3MkLGAuMdjZAM8AdoJl28TI8upq
+  2. https://github.com/Goldypahal/jarvis/security/secret-scanning/unblock-secret/3MkLGCYgf8X3ipJyJK6fjba7Fub
+  3. https://github.com/Goldypahal/jarvis/security/secret-scanning/unblock-secret/3MkLG8TvqjNdMAsNoAyn3px2T5L
+  After allowing test strings in GitHub, run `git push origin main roadmap/m10 --tags`.
 - All 10 roadmap months and 100 evals are complete with all quality gates passing:
   - Cargo tests: 330 passed across entire workspace.
   - Python tests: 111 passed across tests/.
