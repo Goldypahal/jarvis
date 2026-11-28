@@ -13,7 +13,7 @@ mod search;
 mod shell;
 mod snapshot;
 mod todo;
-mod web;
+pub mod web;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};

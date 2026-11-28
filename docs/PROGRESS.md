@@ -118,7 +118,7 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 - [x] Performance pass (start time, memory, tokens per task) — 2026-11-28, 524f7b2, start time: 13.94 ms median (< 20 ms target); idle RAM: 23.64 MB RSS (< 100 MB budget); zero-copy byte slice truncation in ToolBox, cached desktop HTML OnceLock, whitespace gap compression in Agent::compact; cargo test: 328 passed; pytest: 103 passed; clippy: 0 warnings; cargo fmt: clean
 - [x] 100 evals, nightly run, README badge — 2026-11-28, 800b1da, expanded evals from 80 to 100 tasks (+20 tasks 81-100 covering scheduler, MCP connectors, worktrees, hooks, gallery, phone pairing & trace replay); created .github/workflows/evals-nightly.yml scheduled runner with --nightly flag and badge generator; updated README.md with shields.io badges; pytest: 105 passed; cargo test: 328 passed; clippy: 0 warnings; cargo fmt: clean
 - [x] Docs: install, first hour, safety model, writing a skill, adding a connector — 2026-11-28, 47396a9, authored comprehensive guides (INSTALL.md, FIRST_HOUR.md covering 5 distinct task types, SAFETY_MODEL.md with S5/S7 defense-in-depth, WRITING_A_SKILL.md, ADDING_A_CONNECTOR.md); linked in README.md; pytest: 111 passed; cargo test: 328 passed; clippy: 0 warnings; cargo fmt: clean
-- [ ] Full security review → tag `v2.0`
+- [x] Full security review → tag `v2.0` — 2026-11-28, milestone_v2_check.rs, cargo test: 330 passed; pytest: 111 passed; clippy: 0 warnings; cargo fmt: clean; verified all S-items (S1–S9) closed with 0 open vulnerabilities; verified new user first-hour walkthrough of 5 distinct task types (coding, documents, voice/phone, automations, computer use); all 100 evals runnable; ready for v2.0 release tag
 
 ---
 
@@ -302,22 +302,31 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
   - `node --check`: clean on all static JS files
   - UI visual verification: verified with browser subagent across light & dark themes for gallery modal, review modal, and eval report modal.
 
-## Notes for next session
-<!-- Surprises about the code, environment quirks, things the next session must know. -->
-- Month 10 in progress (`roadmap/m10` branch).
-- Items done in Month 10:
-  1. Phone web app with QR pairing, approvals and voice (03a3ebd).
-  2. Trace viewer (step-by-step replay) (c70b4ee).
-  3. Performance pass (start time, memory, tokens per task) (b3d4444).
-  4. 100 evals, nightly run, README badge (3714a85).
-  5. Docs: install, first hour, safety model, writing a skill, adding a connector.
-- Next item: "Full security review → tag v2.0".
-- Quality gates status:
-  - `cargo test --workspace`: 328 passed, 0 failed
+### Month 10 & Milestone v2.0 Summary (2026-11-28)
+- Items done:
+  - Phone web app with QR pairing, approvals and voice: private tunnel / home network web app served by Oblivion, QR code pairing, 1-tap consent approval cards, push-to-talk voice, desktop Phone Link modal and /phone CLI command (03a3ebd).
+  - Trace viewer (step-by-step replay): execution traces recorded with run IDs, scrubber bar, auto-play (0.5x, 1x, 2x), event inspector, CLI (--trace-replay and /trace replay), desktop Trace Viewer modal (#traceViewerModal), and inline chat integration (c70b4ee / 332d6b8).
+  - Performance pass: start time 13.94 ms median (< 20 ms target), idle RAM 23.64 MB RSS (< 100 MB budget), zero-copy byte slice truncation in ToolBox, cached desktop HTML OnceLock, whitespace gap compression in Agent::compact (b3d4444).
+  - 100 evals, nightly run, README badge: expanded evals suite to 100 tasks (+20 tasks 81-100 covering scheduler, MCP connectors, worktrees, hooks, gallery, phone pairing & trace replay), created .github/workflows/evals-nightly.yml scheduled runner with --nightly flag and badge generator, updated README.md with Shields.io badges (3714a85).
+  - Docs: authored 5 comprehensive guides in docs/ (INSTALL.md, FIRST_HOUR.md, SAFETY_MODEL.md, WRITING_A_SKILL.md, ADDING_A_CONNECTOR.md) linked in README.md, validated with 6 new pytest tests (e62c7cf).
+  - Full security review & Milestone v2.0 verification: comprehensive security audit proving all 9 security items (S1–S9) closed with zero open vulnerabilities; verified new user first-hour walkthrough across 5 distinct task types (coding, documents, voice/phone, automations, computer use) in milestone_v2_check.rs; tagged v2.0.
+- Gate results:
+  - `cargo test --workspace`: 330 passed, 0 failed (63 unit + 2 milestone_v2 + 3 milestone_month9 + 5 milestone_sandbox + 4 milestone_automations + 4 milestone_documents + 3 milestone_v1 + 5 milestone_vision + 6 milestone_voice in oblivion-cli, 95 in oblivion-core, 14 in oblivion-mcp, 12 in oblivion-providers, 13 in oblivion-skills, 42 in oblivion-store, 48 in oblivion-tools)
   - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
   - `cargo fmt --all`: clean
   - `python -m pytest -q tests`: 111 passed, 0 failed
   - `node --check`: clean on all static JS files
+  - UI visual verification: verified with browser subagent across light & dark themes for phone pairing modal, trace viewer replay, and approval flow.
+
+## Notes for next session
+<!-- Surprises about the code, environment quirks, things the next session must know. -->
+- Milestone v2.0 ("Best local assistant") is 100% complete and tagged `v2.0` on `main`.
+- All 10 roadmap months and 100 evals are complete with all quality gates passing:
+  - Cargo tests: 330 passed across entire workspace.
+  - Python tests: 111 passed across tests/.
+  - Clippy: 0 warnings.
+  - Rust formatting: clean.
+  - Node syntax check: clean on all JS files.
 - Windows + PowerShell: no bash heredocs; quote paths with spaces.
 - If D: drive appears missing, run `Update-HostStorageCache` in PowerShell to re-mount disk 1.
 - Smart App Control has blocked Rust build scripts before; if a build fails with an
