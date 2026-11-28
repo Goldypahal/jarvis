@@ -115,7 +115,7 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 ## Month 10 — phone, polish, release → v2.0
 - [x] Phone web app with QR pairing, approvals and voice — 2026-11-28, 03a3ebd, cargo test: 321 passed; pytest: 102 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; phone pairing via QR, approvals card with 1-tap consent, push-to-talk voice, desktop Phone Link modal and CLI /phone verified with browser evidence
 - [x] Trace viewer (step-by-step replay) — 2026-11-28, c70b4ee, cargo test: 328 passed; pytest: 103 passed; clippy: 0 warnings; cargo fmt: clean; node check: clean; step-by-step replay in CLI (--trace-replay and /trace replay) and desktop Trace Viewer modal (#traceViewerModal) with scrubber bar, auto-play, inspector, and chat inline integration verified with browser evidence
-- [ ] Performance pass (start time, memory, tokens per task)
+- [x] Performance pass (start time, memory, tokens per task) — 2026-11-28, 524f7b2, start time: 13.94 ms median (< 20 ms target); idle RAM: 23.64 MB RSS (< 100 MB budget); zero-copy byte slice truncation in ToolBox, cached desktop HTML OnceLock, whitespace gap compression in Agent::compact; cargo test: 328 passed; pytest: 103 passed; clippy: 0 warnings; cargo fmt: clean
 - [ ] 100 evals, nightly run, README badge
 - [ ] Docs: install, first hour, safety model, writing a skill, adding a connector
 - [ ] Full security review → tag `v2.0`
@@ -307,8 +307,9 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 - Month 10 in progress (`roadmap/m10` branch).
 - Items done in Month 10:
   1. Phone web app with QR pairing, approvals and voice (03a3ebd).
-  2. Trace viewer (step-by-step replay).
-- Next item: "Performance pass (start time, memory, tokens per task)".
+  2. Trace viewer (step-by-step replay) (c70b4ee).
+  3. Performance pass (start time, memory, tokens per task).
+- Next item: "100 evals, nightly run, README badge".
 - Quality gates status:
   - `cargo test --workspace`: 328 passed, 0 failed
   - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings

@@ -931,8 +931,22 @@ pub fn router(state: WebState) -> Router {
         .with_state(state)
 }
 
+static CACHED_DESKTOP_PAGE: std::sync::OnceLock<(Arc<str>, String)> = std::sync::OnceLock::new();
+
 async fn page(State(st): State<WebState>) -> Response {
-    let html = DESKTOP_PAGE.replace("{{ jarvis_token }}", &st.token);
+    let html = {
+        let (cached_tok, cached_html) = CACHED_DESKTOP_PAGE.get_or_init(|| {
+            (
+                st.token.clone(),
+                DESKTOP_PAGE.replace("{{ jarvis_token }}", &st.token),
+            )
+        });
+        if cached_tok == &st.token {
+            cached_html.clone()
+        } else {
+            DESKTOP_PAGE.replace("{{ jarvis_token }}", &st.token)
+        }
+    };
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -7171,8 +7185,11 @@ mod live {
         assert_eq!(removed.status, "available");
     }
 
+    static TEST_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn web_evals_api_endpoints() {
+        let _env_guard = TEST_ENV_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let token = "test-token-evals";
         let (url, _seen) = crate::testkit::fake_server(vec![]).await;
@@ -7432,6 +7449,7 @@ mod live {
 
     #[tokio::test]
     async fn test_trace_viewer_api_and_replay() {
+        let _env_guard = TEST_ENV_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let traces_dir = dir.path().join("traces");
         std::fs::create_dir_all(&traces_dir).unwrap();

@@ -446,12 +446,22 @@ pub fn truncate_middle(s: &str, max_chars: usize) -> String {
         return s.to_string();
     }
     let half = max_chars / 2;
-    let head: String = s.chars().take(half).collect();
-    let tail: String = s.chars().skip(total - half).collect();
-    format!(
-        "{head}\n\n[... {} characters omitted ...]\n\n{tail}",
-        total - 2 * half
-    )
+    let mut indices = s.char_indices();
+    let head_byte_end = indices.nth(half).map(|(idx, _)| idx).unwrap_or(s.len());
+    let tail_byte_start = if total > half {
+        s.char_indices()
+            .nth(total - half)
+            .map(|(idx, _)| idx)
+            .unwrap_or(s.len())
+    } else {
+        head_byte_end
+    };
+
+    let head = &s[..head_byte_end];
+    let tail = &s[tail_byte_start..];
+    let omitted = total.saturating_sub(2 * half);
+
+    format!("{head}\n\n[... {omitted} characters omitted ...]\n\n{tail}")
 }
 
 /// Absolute, symlink-resolved form of `p` that also works for files that do
