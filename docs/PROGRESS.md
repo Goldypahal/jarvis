@@ -329,10 +329,16 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
   - Disks: `C:` 246.73 GB free / 475.13 GB total (`OS`); `D:` 587.33 GB free / 916.31 GB total (`New Volume`)
 - All 10 roadmap months and 100 evals are complete with all quality gates passing:
   - Cargo tests: 345 passed across entire workspace (all unit + integration + milestone targets).
-  - Python tests: 111 passed across tests/.
+  - Python tests: 115 passed across `tests/` (including `test_eval_runner.py`).
+  - Eval structural check (`run_evals.py --check-only`): 100/100 tasks valid.
   - Clippy: 0 warnings.
   - Rust formatting: clean.
   - Node syntax check: clean on all JS files.
+- Nightly CI & docs cleanup (2026-12-01):
+  - Fixed missing empty `workspace/` dirs in git (`31`, `32`, `34` `.gitkeep` + optional workspace guard in `run_evals.py`), auto-initialized `oblivion.toml` for `OBLIVION_HOME`, added `--check-only` and model preflight check to `run_evals.py`, and updated `.github/workflows/evals-nightly.yml` to wire provider secrets and fall back to `--check-only` when no API key secret is configured.
+  - Updated `README.md` badges (`Goldypahal/jarvis` URLs, removed hardcoded `100/100 passing` claim) and fixed `docs/INSTALL.md` CLI flags (`--wizard`, `--autostart`).
+  - Reconciled all 10 local (`roadmap/m1`–`m10`) and 6 remote (`origin/roadmap/m1`, `m2`, `m3`, `m5`, `m6`, `m10`) branches: all have `ahead=0` and are 100% merged into `main`. (Left in place per safety rule against deleting pre-existing branches without explicit user confirmation.)
+  - Verified installer packaging (`installer/build_installer.ps1 -SkipBuild` -> `dist/Jarvis-windows-x64.zip`, `jarvis.exe --version`, `jarvis.exe --hardware`, `installer/jarvis.wxs` XML valid; WiX toolset not installed locally and code signing remains BLOCKED for certificate).
 - Windows + PowerShell: no bash heredocs; quote paths with spaces.
 - If D: drive appears missing, run `Update-HostStorageCache` in PowerShell to re-mount disk 1.
 - Smart App Control has blocked Rust build scripts before; if a build fails with an

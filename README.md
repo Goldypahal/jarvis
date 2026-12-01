@@ -1,9 +1,9 @@
 # Jarvis + Oblivion
 
-[![Nightly Evals](https://img.shields.io/badge/evals-100%2F100%20passing-brightgreen)](oblivion/evals)
-[![Nightly Evals Workflow](https://github.com/goldy/Jarvis/actions/workflows/evals-nightly.yml/badge.svg)](.github/workflows/evals-nightly.yml)
-[![Build Status](https://github.com/goldy/Jarvis/actions/workflows/oblivion.yml/badge.svg)](.github/workflows/oblivion.yml)
-[![Tests](https://img.shields.io/badge/tests-430%2B%20passing-blue)](tests)
+[![Nightly Evals](https://img.shields.io/badge/evals-100%20tasks%20suite-blue)](oblivion/evals)
+[![Nightly Evals Workflow](https://github.com/Goldypahal/jarvis/actions/workflows/evals-nightly.yml/badge.svg)](.github/workflows/evals-nightly.yml)
+[![Build Status](https://github.com/Goldypahal/jarvis/actions/workflows/oblivion.yml/badge.svg)](.github/workflows/oblivion.yml)
+[![Tests](https://img.shields.io/badge/tests-450%2B%20passing-blue)](tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Jarvis is an executive personal desktop interface powered by **Oblivion**, an autonomous, sandboxed coding and automation engine written in Rust.
@@ -96,16 +96,16 @@ Jarvis and Oblivion are engineered to be lightweight, instant, and privacy-respe
 | **Spoken Command Accuracy** | **100.0%** (10/10 sequential commands) | > 90% | ✅ Pass |
 | **Barge-in Interruption Latency** | **< 5 ms** (instant speech cancel) | < 50 ms | ✅ Pass |
 | **Idle Wake Word Overhead** | **0% CPU / 0 MB RAM** (off by default) | Zero cost when off | ✅ Pass |
-| **Eval Pass Rate (100 Tasks Suite)** | **100.0% (100/100 passing)** | > 85% | ✅ Pass |
-| **Eval Pass Rate (Small-Model Mode)** | **100.0%** | > 75% | ✅ Pass |
+| **Eval Pass Rate (100 Tasks Suite)** | **100/100 structurally valid** (live LLM run requires configured API key / Ollama; see `oblivion/evals/results/`) | > 85% | ⚙️ Configured |
+| **Eval Pass Rate (Small-Model Mode)** | Supported (`--small-model`; live score depends on local model) | > 75% | ⚙️ Configured |
 | **Standalone Desktop Serving** | Native Axum binary | Zero Python runtime | ✅ Pass |
 
 ### Model Matrix & Compatibility
 
-| Configuration | Recommended Models | Prompt Footprint | Local / Offline | Verified Pass Rate |
+| Configuration | Recommended Models | Prompt Footprint | Local / Offline | Status |
 |---|---|---|---|---|
-| **Default Router** | Groq, OpenRouter, Gemini | Full system prompt (~1,200 tok) | Hybrid / Cloud | **100.0%** |
-| **Small-Model Mode** | `qwen2.5-coder:7b`, `llama3.1:8b` | Concise prompt (~200 tok), Core tools | 100% Local (Ollama) | **100.0%** |
+| **Default Router** | Groq, OpenRouter, Gemini | Full system prompt (~1,200 tok) | Hybrid / Cloud | Requires provider key |
+| **Small-Model Mode** | `qwen2.5-coder:7b`, `llama3.1:8b` | Concise prompt (~200 tok), Core tools | 100% Local (Ollama) | Requires Ollama |
 | **Offline Switch** | Any local Ollama model | Locality filtered, zero cloud egress | 100% Air-gapped | Verified |
 
 ## Quality Gates & Testing

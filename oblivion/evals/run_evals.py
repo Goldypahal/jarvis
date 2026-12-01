@@ -14,6 +14,7 @@ Usage (from the oblivion folder):
 """
 
 import argparse
+import ast
 import datetime as dt
 import http.server
 import json
@@ -31,6 +32,38 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 EXE = "oblivion.exe" if os.name == "nt" else "oblivion"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def active_oblivion_home() -> pathlib.Path:
+    env_home = os.environ.get("OBLIVION_HOME")
+    if env_home:
+        return pathlib.Path(env_home)
+    return pathlib.Path.home() / ".oblivion"
+
+
+def ensure_eval_config(binary: str, home_dir: pathlib.Path, source_home: pathlib.Path | None = None) -> pathlib.Path:
+    """Ensure `oblivion.toml` exists in `home_dir` by copying `source_home` or running `--init`."""
+    home_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = home_dir / "oblivion.toml"
+    if cfg_path.is_file():
+        return cfg_path
+    src_home = source_home or active_oblivion_home()
+    src_cfg = src_home / "oblivion.toml"
+    if src_cfg.is_file() and src_cfg.resolve() != cfg_path.resolve():
+        shutil.copy2(src_cfg, cfg_path)
+        return cfg_path
+    init_proc = subprocess.run(
+        [binary, "--config", str(cfg_path), "--init"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if init_proc.returncode != 0 and not cfg_path.is_file():
+        raise RuntimeError(
+            f"Failed to initialize {cfg_path} via `{binary} --init`: {init_proc.stdout}{init_proc.stderr}"
+        )
+    return cfg_path
 
 
 def start_local_sites_server(port: int = 8765):
@@ -82,7 +115,14 @@ def init_eval_db(db_path: pathlib.Path, seed_file: pathlib.Path | None = None):
 
 def run_task(task: pathlib.Path, binary: str, model: str | None, timeout: int, logs: pathlib.Path, small_model: bool = False) -> dict:
     work = pathlib.Path(tempfile.mkdtemp(prefix=f"obl-eval-{task.name}-"))
-    shutil.copytree(task / "workspace", work, dirs_exist_ok=True)
+    workspace_dir = task / "workspace"
+    if workspace_dir.is_dir():
+        shutil.copytree(
+            workspace_dir,
+            work,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns(".gitkeep"),
+        )
     prompt = (task / "prompt.txt").read_text(encoding="utf-8").strip()
     flags_file = task / "flags.txt"
     if flags_file.exists():
@@ -103,9 +143,15 @@ def run_task(task: pathlib.Path, binary: str, model: str | None, timeout: int, l
     if task_seed.is_file() or task_home.is_dir():
         eval_home = pathlib.Path(tempfile.mkdtemp(prefix=f"obl-home-{task.name}-"))
         if task_home.is_dir():
-            shutil.copytree(task_home, eval_home, dirs_exist_ok=True)
+            shutil.copytree(
+                task_home,
+                eval_home,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns(".gitkeep"),
+            )
         if task_seed.is_file():
             init_eval_db(eval_home / "oblivion.db", task_seed)
+        ensure_eval_config(binary, eval_home)
         env["OBLIVION_HOME"] = str(eval_home)
 
     start = time.time()
@@ -147,6 +193,45 @@ def run_task(task: pathlib.Path, binary: str, model: str | None, timeout: int, l
     return {"task": task.name, "passed": passed, "seconds": seconds, "timed_out": timed_out, "summary": steps}
 
 
+def check_tasks_only(tasks: list[pathlib.Path], binary: str) -> int:
+    """Validate binary readiness and structural integrity of all eval tasks without calling models."""
+    ver = subprocess.run([binary, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if ver.returncode != 0:
+        print(f"Oblivion binary check failed: {ver.stdout}{ver.stderr}")
+        return 2
+
+    errors = []
+    for task in tasks:
+        prompt_file = task / "prompt.txt"
+        hidden_test = task / "hidden" / "test_hidden.py"
+        if not prompt_file.is_file() or not prompt_file.read_text(encoding="utf-8").strip():
+            errors.append(f"{task.name}: missing or empty prompt.txt")
+        if not hidden_test.is_file():
+            errors.append(f"{task.name}: missing hidden/test_hidden.py")
+        else:
+            try:
+                ast.parse(hidden_test.read_text(encoding="utf-8"), filename=str(hidden_test))
+            except SyntaxError as exc:
+                errors.append(f"{task.name}: syntax error in hidden/test_hidden.py: {exc}")
+        seed_file = task / "seed.sql"
+        if seed_file.is_file():
+            tmp_db_dir = pathlib.Path(tempfile.mkdtemp(prefix=f"obl-check-{task.name}-"))
+            try:
+                init_eval_db(tmp_db_dir / "oblivion.db", seed_file)
+            except Exception as exc:
+                errors.append(f"{task.name}: seed.sql failed: {exc}")
+            finally:
+                shutil.rmtree(tmp_db_dir, ignore_errors=True)
+
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}")
+        return 1
+
+    print(f"Check-only passed: {len(tasks)}/{len(tasks)} tasks valid ({ver.stdout.strip()}).")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--oblivion", default=str(HERE.parent / "target" / "release" / EXE))
@@ -155,6 +240,7 @@ def main() -> int:
     ap.add_argument("--only", nargs="*", default=[], help="task id prefixes to run")
     ap.add_argument("--timeout", type=int, default=300, help="seconds per task")
     ap.add_argument("--nightly", action="store_true", help="enable nightly mode with automated badge and report generation")
+    ap.add_argument("--check-only", action="store_true", help="validate binary and task structure without calling LLM providers")
     a = ap.parse_args()
 
     if not pathlib.Path(a.oblivion).exists():
@@ -163,6 +249,25 @@ def main() -> int:
     tasks = sorted(p for p in (HERE / "tasks").iterdir() if p.is_dir())
     if a.only:
         tasks = [t for t in tasks if any(t.name.startswith(o) for o in a.only)]
+
+    if a.check_only:
+        return check_tasks_only(tasks, a.oblivion)
+
+    ensure_eval_config(a.oblivion, active_oblivion_home())
+    models_check = subprocess.run(
+        [a.oblivion, "--models"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    models_out = ANSI.sub("", models_check.stdout + models_check.stderr)
+    has_usable = " today" in models_out or "✓" in models_out or "no key needed" in models_out
+    if models_check.returncode != 0 or not has_usable:
+        print("Preflight failed: no usable LLM models configured for evals.")
+        print(models_out.strip())
+        print("Set at least one provider API key (e.g. GROQ_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY) or enable Ollama in oblivion.toml.")
+        return 2
 
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = HERE / "results" / stamp

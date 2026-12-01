@@ -24,7 +24,7 @@ Building Oblivion from source produces a single, highly optimized standalone bin
 
 ### Step 1: Clone the Repository
 ```bash
-git clone https://github.com/goldy/Jarvis.git D:\Jarvis
+git clone https://github.com/Goldypahal/jarvis.git D:\Jarvis
 cd D:\Jarvis
 ```
 
@@ -49,7 +49,7 @@ Oblivion includes an interactive Setup Wizard that automatically detects hardwar
 
 ### Running via Terminal
 ```bash
-cargo run --release --manifest-path oblivion/Cargo.toml -p oblivion-cli -- setup
+cargo run --release --manifest-path oblivion/Cargo.toml -p oblivion-cli -- --wizard
 ```
 The wizard prompts you for:
 1. **Model Source**: Local (Ollama) or Cloud (Groq, OpenRouter, Gemini).
@@ -72,18 +72,18 @@ You can configure Oblivion to run silently in the background on user login:
 
 ### Enable Background Autostart
 ```bash
-oblivion autostart enable
+oblivion --autostart on
 ```
 This registers an entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` to start `oblivion --web` on login.
 
 ### Check Autostart Status
 ```bash
-oblivion autostart status
+oblivion --autostart status
 ```
 
 ### Disable Autostart
 ```bash
-oblivion autostart disable
+oblivion --autostart off
 ```
 
 ---
