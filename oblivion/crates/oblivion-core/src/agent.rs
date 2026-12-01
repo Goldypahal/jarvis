@@ -146,6 +146,10 @@ pub struct Agent {
     pub run_budget: crate::run::RunBudget,
     /// Lifecycle state and transition log of the most recent run (`FR-008`).
     pub last_run: Option<crate::run::RunLifecycle>,
+    /// Optional inspectable plan and postconditions enforced before completion (`FR-007`, `FR-010`).
+    pub active_plan: Option<crate::plan::ExecutionPlan>,
+    /// Clause count threshold for auto-generating an `ExecutionPlan`.
+    pub plan_complexity_threshold: usize,
     run_seq: u64,
     base_system_prompt: String,
     rules: Rules,
@@ -212,6 +216,8 @@ impl Agent {
                 ..Default::default()
             },
             last_run: None,
+            active_plan: None,
+            plan_complexity_threshold: 3,
             run_seq: 0,
             base_system_prompt: system_prompt,
             rules: Rules::default(),
@@ -872,6 +878,13 @@ impl Agent {
         );
         self.policy_engine.strict_offline = self.offline;
         self.policy_engine.trust.tainted = self.untrusted_content;
+        let auto_generated_plan = self.active_plan.is_none();
+        if auto_generated_plan {
+            self.active_plan =
+                crate::plan::ExecutionPlan::from_request(user_text, self.plan_complexity_threshold);
+        }
+        let mut executed_tools: Vec<(String, bool)> = Vec::new();
+        let mut last_assistant_text = String::new();
         let mut effective_system = self.base_system_prompt.clone();
         if let Some(ref recall) = self.memory_recall {
             let project = self.tools.root().to_string_lossy();
@@ -1178,6 +1191,9 @@ impl Agent {
                     "The model returned an empty reply.".into(),
                 ));
             }
+            if let Some(ref text_content) = msg.content {
+                last_assistant_text = text_content.clone();
+            }
             let mut calls = msg.tool_calls.clone();
             if calls.is_empty() && self.is_small_model_active() {
                 if let Some(ref text_content) = msg.content {
@@ -1196,6 +1212,38 @@ impl Agent {
             self.save();
 
             if calls.is_empty() {
+                if let Some(ref plan) = self.active_plan {
+                    let todos = self.tools.todos().items();
+                    let report = crate::plan::verify_postconditions(
+                        self.tools.root(),
+                        &plan.postconditions,
+                        &last_assistant_text,
+                        &executed_tools,
+                        &todos,
+                    );
+                    if !report.passed {
+                        let msg = format!(
+                            "Postcondition verification failed: {}",
+                            report.failures.join("; ")
+                        );
+                        on_event(AgentEvent::Notice(msg.clone()));
+                        if let Some(tr) = lifecycle.finish(
+                            crate::run::RunState::Failed,
+                            crate::run::StopReason::PostconditionFailed {
+                                message: report.failures.join("; "),
+                            },
+                            msg,
+                        ) {
+                            on_event(AgentEvent::RunStateChanged {
+                                run_id: run_id.clone(),
+                                from: tr.from,
+                                to: tr.to,
+                                reason: tr.reason,
+                            });
+                        }
+                        break;
+                    }
+                }
                 if let Some(tr) = lifecycle.finish(
                     crate::run::RunState::Completed,
                     crate::run::StopReason::Completed,
@@ -1456,6 +1504,7 @@ impl Agent {
                         &mut self.approval_tokens,
                     )
                     .await;
+                executed_tools.push((name.clone(), out.is_error));
 
                 // Run post-tool hooks
                 match self

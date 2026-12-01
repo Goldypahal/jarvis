@@ -8,6 +8,7 @@ pub mod extract;
 pub mod hardware;
 pub mod hook;
 pub mod ollama;
+pub mod plan;
 pub mod prompt;
 pub mod routing;
 pub mod rules;
@@ -33,6 +34,9 @@ pub use oblivion_providers::ImageAttachment;
 pub use ollama::{
     format_bytes, OllamaClient, OllamaModel, OllamaModelDetails, OllamaPullProgress,
     OllamaSpeedTestResult, OllamaStatus,
+};
+pub use plan::{
+    verify_postconditions, ExecutionPlan, PlanStep, Postcondition, PostconditionReport,
 };
 pub use routing::{classify_request, RequestClass, RoutingRules};
 pub use rules::Rules;
