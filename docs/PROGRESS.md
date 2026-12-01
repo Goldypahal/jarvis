@@ -13,7 +13,7 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 ### Week 1 — clean and safe
 - [x] Baseline: run all gates on `main`, record results and test counts in the Log below — 2026-11-17, e729edc, cargo test: 89 passed; pytest: 10 passed; clippy: 0 warnings
 - [x] Baseline: measure `oblivion --version` start time and idle RAM of `oblivion --web`; record in Log — 2026-11-17, e729edc, start: 24.5ms median; idle RAM: 30.66 MB RSS
-- [ ] BLOCKED (needs user): PC specs (RAM, GPU, VRAM, free disk) — write them under "Notes"
+- [x] PC specs (RAM, GPU, VRAM, free disk) — write them under "Notes" — 2026-12-01, Win32 CIM query, 15.7 GB RAM, Intel Iris Xe Graphics (1 GB AdapterRAM, integrated), C: 246.73 GB free / D: 587.33 GB free
 - [x] S4: `web_fetch` refuses loopback, private, link-local and `.local` addresses, including after redirects and DNS resolution; tests for each range — 2026-11-17, 6252000, cargo test: 92 passed; evals: 1/1 passed
 - [x] S6: bridge checks the `Host` header (only `localhost` / `127.0.0.1` with the right port); tests — 2026-11-17, c26b24b, pytest: 11 passed
 - [x] S6: per-start random secret issued by Flask, required as a header on every `/api/oblivion/*` call; panel sends it; tests — 2026-11-17, 8e4736c, pytest: 12 passed; node check: passed
@@ -320,14 +320,15 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 
 ## Notes for next session
 <!-- Surprises about the code, environment quirks, things the next session must know. -->
-- Milestone v2.0 ("Best local assistant") is 100% complete and tagged `v2.0` on `main`.
-- Remote git push: BLOCKED (needs user) on GitHub Push Protection URLs. GitHub blocked push of past test fixtures (dummy Slack/Stripe test strings from commit `07ed36e`/`bb8a7ec` used in secrets scanner tests). To unblock push:
-  1. https://github.com/Goldypahal/jarvis/security/secret-scanning/unblock-secret/3MkLGAuMdjZAM8AdoJl28TI8upq
-  2. https://github.com/Goldypahal/jarvis/security/secret-scanning/unblock-secret/3MkLGCYgf8X3ipJyJK6fjba7Fub
-  3. https://github.com/Goldypahal/jarvis/security/secret-scanning/unblock-secret/3MkLG8TvqjNdMAsNoAyn3px2T5L
-  After allowing test strings in GitHub, run `git push origin main roadmap/m10 --tags`.
+- Milestone v2.0 ("Best local assistant") is 100% complete, tagged `v2.0` on `main`, and pushed to `origin` (`main`, `roadmap/m10`, and tags).
+- PC specs (measured 2026-12-01 via Windows CIM):
+  - OS: Microsoft Windows 11 Home Single Language
+  - CPU: 12th Gen Intel(R) Core(TM) i5-12500H
+  - RAM: 15.7 GB (`TotalPhysicalMemory`)
+  - GPU / VRAM: Intel(R) Iris(R) Xe Graphics (driver `31.0.101.4255`, `AdapterRAM` reported as 1 GB / 1024 MB; integrated shared system memory)
+  - Disks: `C:` 246.73 GB free / 475.13 GB total (`OS`); `D:` 587.33 GB free / 916.31 GB total (`New Volume`)
 - All 10 roadmap months and 100 evals are complete with all quality gates passing:
-  - Cargo tests: 330 passed across entire workspace.
+  - Cargo tests: 345 passed across entire workspace (all unit + integration + milestone targets).
   - Python tests: 111 passed across tests/.
   - Clippy: 0 warnings.
   - Rust formatting: clean.
