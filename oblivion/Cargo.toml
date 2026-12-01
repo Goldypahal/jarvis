@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/oblivion-policy",
     "crates/oblivion-providers",
     "crates/oblivion-tools",
     "crates/oblivion-skills",
