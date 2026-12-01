@@ -13,6 +13,7 @@ tokio.workspace = true
 toml.workspace = true
 dirs.workspace = true
 chrono.workspace = true
+oblivion-policy.workspace = true
 oblivion-providers.workspace = true
 oblivion-tools.workspace = true
 futures-util.workspace = true

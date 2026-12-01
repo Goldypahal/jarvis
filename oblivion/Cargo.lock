@@ -2249,6 +2249,7 @@ dependencies = [
  "chrono",
  "dirs",
  "futures-util",
+ "oblivion-policy",
  "oblivion-providers",
  "oblivion-tools",
  "regex",
@@ -2333,8 +2334,10 @@ dependencies = [
 name = "oblivion-tools"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "globset",
  "ignore",
+ "oblivion-policy",
  "oblivion-providers",
  "regex",
  "reqwest 0.12.28",

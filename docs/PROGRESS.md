@@ -126,7 +126,7 @@ Current milestone: **Jarvis v3.0 Phase P0 — Trustworthy foundation** · Branch
 
 ### Phase P0 — Trustworthy foundation
 - [x] `oblivion-policy` crate: typed `PolicyDecision`, `Principal`, `Scope`, `Risk`, `TrustLabel`, `EgressDecision`, one-time `ApprovalToken` (bound to action, target, params hash, principal, run, expiry) & tests (`FR-021`, `FR-022`, `FR-030`–`FR-034`, `FR-049`) — 2026-12-01, roadmap/v3-p0, cargo test: 351 passed (6/6 in oblivion-policy); clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
-- [ ] Wire `oblivion-policy` into `oblivion-tools` & `oblivion-core`: enforce policy immediately before tool execution, taint propagation, bound approval tokens, emergency stop (`FR-022`, `FR-031`–`FR-036`)
+- [x] Wire `oblivion-policy` into `oblivion-tools` & `oblivion-core`: enforce policy immediately before tool execution, taint propagation, bound approval tokens, emergency stop (`FR-022`, `FR-031`–`FR-036`) — 2026-12-01, roadmap/v3-p0, cargo test: 354 passed (3/3 in test_policy_enforcement); clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
 - [ ] Run lifecycle state machine & budgets: unique `run_id`, validated state transitions (`Completed`, `Partial`, `Blocked`, `Failed`, `Cancelled`, `TimedOut`), limits (steps, tokens, time, tool calls, parallelism, cost), loop termination (`FR-008`, `FR-009`, `FR-012`, `FR-014`)
 - [ ] Inspectable plan & postcondition verification: plan structure for complex multi-step tasks and deterministic postcondition checks before reporting success (`FR-007`, `FR-010`, `NFR-006`)
 - [ ] Bounded subagent delegation contracts: goal, allowed tools, workspace, budget, deadline, output schema; restrictive privilege inheritance and untrusted child validation (`FR-016`, `FR-017`, `FR-020`)

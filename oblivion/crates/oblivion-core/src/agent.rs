@@ -125,6 +125,13 @@ pub struct Agent {
     pub secrets_scan_enabled: bool,
     /// When true, user permanently approved sending secrets in this session.
     pub secrets_always_allowed: bool,
+    /// Authenticated principal executing turns in this session (`FR-001`, `FR-003`).
+    pub principal: oblivion_policy::Principal,
+    /// Central policy engine enforced immediately before tool execution (`FR-022`).
+    pub policy_engine: oblivion_policy::PolicyEngine,
+    /// Bound one-time approval token store (`FR-033`).
+    pub approval_tokens: oblivion_policy::ApprovalTokenStore,
+    run_seq: u64,
     base_system_prompt: String,
     rules: Rules,
     store: Option<Arc<dyn SessionStore>>,
@@ -150,6 +157,7 @@ impl Agent {
         session
             .messages
             .push(Message::system(system_prompt.clone()));
+        let workspace_id = session.workspace.to_string_lossy().to_string();
         let mut secrets_scanner = crate::secrets::SecretsScanner::new();
         secrets_scanner.load_workspace_env(tools.root());
         secrets_scanner.index_env_vars();
@@ -177,6 +185,14 @@ impl Agent {
             secrets_scanner,
             secrets_scan_enabled: true,
             secrets_always_allowed: false,
+            principal: oblivion_policy::Principal::new(
+                "local-owner",
+                oblivion_policy::Role::Owner,
+                workspace_id,
+            ),
+            policy_engine: oblivion_policy::PolicyEngine::new(false),
+            approval_tokens: oblivion_policy::ApprovalTokenStore::default(),
+            run_seq: 0,
             base_system_prompt: system_prompt,
             rules: Rules::default(),
             store: None,
@@ -494,6 +510,7 @@ impl Agent {
         }
         self.untrusted_content = old.untrusted_content;
         self.untrusted_sources = old.untrusted_sources.clone();
+        self.policy_engine.trust.tainted = old.untrusted_content;
         self.secrets_scanner.load_workspace_env(&old.workspace);
         self.session = old;
         self.repair();
@@ -522,6 +539,8 @@ impl Agent {
         }
         self.untrusted_content = false;
         self.untrusted_sources.clear();
+        self.policy_engine.trust.tainted = false;
+        self.policy_engine.trust.sources.clear();
         self.secrets_always_allowed = false;
         self.secrets_scanner.load_workspace_env(&workspace);
         self.session = s;
@@ -538,6 +557,8 @@ impl Agent {
     pub fn clear_untrusted(&mut self) {
         self.untrusted_content = false;
         self.untrusted_sources.clear();
+        self.policy_engine.trust.tainted = false;
+        self.policy_engine.trust.sources.clear();
         self.session.untrusted_content = false;
         self.session.untrusted_sources.clear();
         self.save();
@@ -806,6 +827,10 @@ impl Agent {
         on_event: &mut (dyn FnMut(AgentEvent) + Send),
     ) -> Result<TurnSummary> {
         self.turn_marks.push(self.tools.journal().mark());
+        self.run_seq += 1;
+        let run_id = format!("run-{}-{}", self.session.id, self.run_seq);
+        self.policy_engine.strict_offline = self.offline;
+        self.policy_engine.trust.tainted = self.untrusted_content;
         let mut effective_system = self.base_system_prompt.clone();
         if let Some(ref recall) = self.memory_recall {
             let project = self.tools.root().to_string_lossy();
@@ -1176,7 +1201,7 @@ impl Agent {
                 let pre_approved = matches!(verdict, Verdict::Allow(_));
                 if let Some(question) = self
                     .needs_approval(&name, &risk, &args)
-                    .filter(|_| !pre_approved)
+                    .filter(|_| !pre_approved || self.untrusted_content)
                 {
                     let decision = call_approver(&*self.approver, &name, &question);
                     match decision {
@@ -1194,6 +1219,40 @@ impl Agent {
                         Decision::Yes => {}
                     }
                 }
+
+                // Mint a one-time bound ApprovalToken when required by policy_engine
+                // (explicitly approved above, or pre-authorized by non-tainted session mode).
+                self.policy_engine.strict_offline = self.offline;
+                self.policy_engine.trust.tainted = self.untrusted_content;
+                let descriptor = self.tools.action_descriptor(&name, &args);
+                let bound_token = match self.policy_engine.evaluate(
+                    &self.principal,
+                    &run_id,
+                    &descriptor,
+                    None,
+                    &mut self.approval_tokens,
+                    chrono::Utc::now(),
+                ) {
+                    oblivion_policy::PolicyDecision::RequireApproval { request, .. } => {
+                        Some(self.approval_tokens.issue(
+                            &request,
+                            chrono::Duration::seconds(60),
+                            chrono::Utc::now(),
+                        ))
+                    }
+                    oblivion_policy::PolicyDecision::Deny { code, reason } => {
+                        let msg = format!("{code}: {reason}");
+                        on_event(AgentEvent::Blocked {
+                            name: name.clone(),
+                            rule: msg.clone(),
+                        });
+                        self.session
+                            .messages
+                            .push(Message::tool_result(&call.id, msg));
+                        continue;
+                    }
+                    oblivion_policy::PolicyDecision::Allow { .. } => None,
+                };
 
                 // Run pre-tool hooks
                 let root_path = self.tools.root().to_path_buf();
@@ -1221,7 +1280,18 @@ impl Agent {
                     }
                 }
 
-                let out = self.tools.execute(&name, &args).await;
+                let out = self
+                    .tools
+                    .execute_with_policy(
+                        &name,
+                        &args,
+                        &mut self.policy_engine,
+                        &self.principal,
+                        &run_id,
+                        bound_token.as_ref(),
+                        &mut self.approval_tokens,
+                    )
+                    .await;
 
                 // Run post-tool hooks
                 match self
