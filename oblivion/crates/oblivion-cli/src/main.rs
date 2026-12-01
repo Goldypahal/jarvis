@@ -319,6 +319,7 @@ fn print_event(e: AgentEvent) {
         AgentEvent::Notice(n) => {
             let _ = writeln!(out, "{YELLOW}{n}{RESET}");
         }
+        AgentEvent::RunStateChanged { .. } => {}
     }
     let _ = out.flush();
 }

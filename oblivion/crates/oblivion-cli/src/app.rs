@@ -115,6 +115,12 @@ pub enum UiEvent {
         busy: bool,
     },
     State(StateView),
+    RunStateChanged {
+        run_id: String,
+        from: oblivion_core::RunState,
+        to: oblivion_core::RunState,
+        reason: String,
+    },
     /// `/exit` was typed.
     Quit,
 }
@@ -211,6 +217,17 @@ impl From<AgentEvent> for UiEvent {
                 index,
                 label,
                 event: Box::new(UiEvent::from(*event)),
+            },
+            AgentEvent::RunStateChanged {
+                run_id,
+                from,
+                to,
+                reason,
+            } => UiEvent::RunStateChanged {
+                run_id,
+                from,
+                to,
+                reason,
             },
         }
     }

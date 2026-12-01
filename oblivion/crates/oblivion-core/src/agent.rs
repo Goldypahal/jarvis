@@ -72,15 +72,26 @@ pub enum AgentEvent {
         label: String,
         event: Box<AgentEvent>,
     },
+    /// Validated run lifecycle state transition (`FR-008`, `FR-012`).
+    RunStateChanged {
+        run_id: String,
+        from: crate::run::RunState,
+        to: crate::run::RunState,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct TurnSummary {
+    pub run_id: String,
     pub steps: usize,
     pub tool_calls: usize,
     pub usage: Usage,
     pub models: Vec<String>,
     pub hit_step_limit: bool,
+    pub state: crate::run::RunState,
+    pub stop_reason: crate::run::StopReason,
+    pub transitions: Vec<crate::run::StateTransition>,
 }
 
 pub struct Agent {
@@ -131,6 +142,10 @@ pub struct Agent {
     pub policy_engine: oblivion_policy::PolicyEngine,
     /// Bound one-time approval token store (`FR-033`).
     pub approval_tokens: oblivion_policy::ApprovalTokenStore,
+    /// Execution budgets enforced per run (`FR-009`).
+    pub run_budget: crate::run::RunBudget,
+    /// Lifecycle state and transition log of the most recent run (`FR-008`).
+    pub last_run: Option<crate::run::RunLifecycle>,
     run_seq: u64,
     base_system_prompt: String,
     rules: Rules,
@@ -192,6 +207,11 @@ impl Agent {
             ),
             policy_engine: oblivion_policy::PolicyEngine::new(false),
             approval_tokens: oblivion_policy::ApprovalTokenStore::default(),
+            run_budget: crate::run::RunBudget {
+                max_steps,
+                ..Default::default()
+            },
+            last_run: None,
             run_seq: 0,
             base_system_prompt: system_prompt,
             rules: Rules::default(),
@@ -829,6 +849,27 @@ impl Agent {
         self.turn_marks.push(self.tools.journal().mark());
         self.run_seq += 1;
         let run_id = format!("run-{}-{}", self.session.id, self.run_seq);
+        let mut lifecycle = crate::run::RunLifecycle::new(run_id.clone());
+        let transition_emit =
+            |lc: &mut crate::run::RunLifecycle,
+             to: crate::run::RunState,
+             reason: &str,
+             cb: &mut (dyn FnMut(AgentEvent) + Send)| {
+                if let Ok(tr) = lc.transition(to, reason) {
+                    cb(AgentEvent::RunStateChanged {
+                        run_id: lc.run_id.clone(),
+                        from: tr.from,
+                        to: tr.to,
+                        reason: tr.reason,
+                    });
+                }
+            };
+        transition_emit(
+            &mut lifecycle,
+            crate::run::RunState::Planning,
+            "assembling context and routing",
+            on_event,
+        );
         self.policy_engine.strict_offline = self.offline;
         self.policy_engine.trust.tainted = self.untrusted_content;
         let mut effective_system = self.base_system_prompt.clone();
@@ -886,7 +927,19 @@ impl Agent {
         }
 
         let specs = self.all_specs();
-        let mut summary = TurnSummary::default();
+        let mut summary = TurnSummary {
+            run_id: run_id.clone(),
+            ..Default::default()
+        };
+        let mut effective_budget = self.run_budget.clone();
+        effective_budget.max_steps = effective_budget.max_steps.min(self.max_steps);
+        let turn_start = std::time::Instant::now();
+        transition_emit(
+            &mut lifecycle,
+            crate::run::RunState::Running,
+            "starting agent execution loop",
+            on_event,
+        );
         // Loop guard: free models sometimes forget a result and repeat the exact
         // same call; refuse the third identical call and stop if it keeps happening.
         let mut repeats: std::collections::HashMap<String, usize> =
@@ -898,29 +951,52 @@ impl Agent {
         // new page is progress, not a repeat.
         let mut page_hash = 0u64;
         // Steps before the end at which the model is told to wrap up.
-        let warn_at = if self.max_steps > 8 {
-            self.max_steps - 4
+        let warn_at = if effective_budget.max_steps > 8 {
+            effective_budget.max_steps - 4
         } else {
             usize::MAX
         };
         let mut turn_approved_secrets = false;
 
         loop {
-            if summary.steps >= self.max_steps {
-                summary.hit_step_limit = true;
-                on_event(AgentEvent::Notice(format!(
-                    "Stopped after {} steps (agent.max_steps). Say \"continue\" to keep going.",
-                    self.max_steps
-                )));
+            let total_tokens =
+                (summary.usage.prompt_tokens + summary.usage.completion_tokens) as u64;
+            let elapsed_secs = turn_start.elapsed().as_secs();
+            let est_cost_usd = (total_tokens as f64) * 0.000_001;
+            if let Some((stop_reason, term_state)) = effective_budget.check_exhausted(
+                summary.steps,
+                total_tokens,
+                elapsed_secs,
+                summary.tool_calls,
+                est_cost_usd,
+            ) {
+                summary.hit_step_limit =
+                    matches!(stop_reason, crate::run::StopReason::StepLimitReached);
+                let msg = match &stop_reason {
+                    crate::run::StopReason::StepLimitReached => format!(
+                        "Stopped after {} steps (agent.max_steps). Say \"continue\" to keep going.",
+                        effective_budget.max_steps
+                    ),
+                    other => format!("Stopped: execution budget exhausted ({other:?})."),
+                };
+                on_event(AgentEvent::Notice(msg.clone()));
+                if let Some(tr) = lifecycle.finish(term_state, stop_reason, msg) {
+                    on_event(AgentEvent::RunStateChanged {
+                        run_id: run_id.clone(),
+                        from: tr.from,
+                        to: tr.to,
+                        reason: tr.reason,
+                    });
+                }
                 break;
             }
             summary.steps += 1;
-            let last_step = summary.steps == self.max_steps;
+            let last_step = summary.steps == effective_budget.max_steps;
             if summary.steps == warn_at {
                 self.session.messages.push(Message::user(format!(
                     "[Oblivion] Only {} steps are left for this request. Stop gathering information. \
                      Finish any file you are writing, then give your final answer with what you already have.",
-                    self.max_steps - warn_at + 1
+                    effective_budget.max_steps - warn_at + 1
                 )));
             } else if last_step {
                 self.session.messages.push(Message::user(
@@ -968,6 +1044,12 @@ impl Agent {
                                     .collect::<Vec<_>>()
                                     .join("\n")
                             );
+                        transition_emit(
+                            &mut lifecycle,
+                            crate::run::RunState::WaitingApproval,
+                            "awaiting approval for outgoing secrets",
+                            on_event,
+                        );
                         let decision = call_approver(&*self.approver, "outgoing_secrets", &prompt);
                         match decision {
                             Decision::No => {
@@ -978,12 +1060,41 @@ impl Agent {
                                     "Request aborted: outgoing secrets sending was denied by user."
                                         .into(),
                                 ));
+                                if let Some(tr) = lifecycle.finish(
+                                    crate::run::RunState::Blocked,
+                                    crate::run::StopReason::ApprovalDenied,
+                                    "outgoing secrets denied by user",
+                                ) {
+                                    on_event(AgentEvent::RunStateChanged {
+                                        run_id: run_id.clone(),
+                                        from: tr.from,
+                                        to: tr.to,
+                                        reason: tr.reason,
+                                    });
+                                }
+                                summary.state = lifecycle.state;
+                                summary.stop_reason =
+                                    lifecycle.stop_reason.clone().unwrap_or_default();
+                                summary.transitions = lifecycle.transitions.clone();
+                                self.last_run = Some(lifecycle);
                                 return Ok(summary);
                             }
                             Decision::Yes => {
+                                transition_emit(
+                                    &mut lifecycle,
+                                    crate::run::RunState::Running,
+                                    "outgoing secrets approved",
+                                    on_event,
+                                );
                                 turn_approved_secrets = true;
                             }
                             Decision::Always => {
+                                transition_emit(
+                                    &mut lifecycle,
+                                    crate::run::RunState::Running,
+                                    "outgoing secrets always approved",
+                                    on_event,
+                                );
                                 self.secrets_always_allowed = true;
                                 turn_approved_secrets = true;
                             }
@@ -1011,11 +1122,40 @@ impl Agent {
                         on_event(AgentEvent::Notice(format!(
                             "Stopped after {} steps (agent.max_steps); the final summary request failed: {e}. \
                              Say \"continue\" to keep going.",
-                            self.max_steps
+                            effective_budget.max_steps
                         )));
+                        if let Some(tr) = lifecycle.finish(
+                            crate::run::RunState::Partial,
+                            crate::run::StopReason::StepLimitReached,
+                            "step limit reached during final summary",
+                        ) {
+                            on_event(AgentEvent::RunStateChanged {
+                                run_id: run_id.clone(),
+                                from: tr.from,
+                                to: tr.to,
+                                reason: tr.reason,
+                            });
+                        }
                         break;
                     }
-                    Err(e) => return Err(e.into()),
+                    Err(e) => {
+                        if let Some(tr) = lifecycle.finish(
+                            crate::run::RunState::Failed,
+                            crate::run::StopReason::ProviderError {
+                                message: e.to_string(),
+                            },
+                            "provider completion failed",
+                        ) {
+                            on_event(AgentEvent::RunStateChanged {
+                                run_id: run_id.clone(),
+                                from: tr.from,
+                                to: tr.to,
+                                reason: tr.reason,
+                            });
+                        }
+                        self.last_run = Some(lifecycle);
+                        return Err(e.into());
+                    }
                 }
             };
             if completion.message.content.is_some() {
@@ -1056,6 +1196,18 @@ impl Agent {
             self.save();
 
             if calls.is_empty() {
+                if let Some(tr) = lifecycle.finish(
+                    crate::run::RunState::Completed,
+                    crate::run::StopReason::Completed,
+                    "completed with final response",
+                ) {
+                    on_event(AgentEvent::RunStateChanged {
+                        run_id: run_id.clone(),
+                        from: tr.from,
+                        to: tr.to,
+                        reason: tr.reason,
+                    });
+                }
                 break;
             }
             if last_step {
@@ -1069,8 +1221,20 @@ impl Agent {
                 summary.hit_step_limit = true;
                 on_event(AgentEvent::Notice(format!(
                     "Stopped after {} steps (agent.max_steps). Say \"continue\" to keep going.",
-                    self.max_steps
+                    effective_budget.max_steps
                 )));
+                if let Some(tr) = lifecycle.finish(
+                    crate::run::RunState::Partial,
+                    crate::run::StopReason::StepLimitReached,
+                    "step limit reached with unanswered tool calls",
+                ) {
+                    on_event(AgentEvent::RunStateChanged {
+                        run_id: run_id.clone(),
+                        from: tr.from,
+                        to: tr.to,
+                        reason: tr.reason,
+                    });
+                }
                 break;
             }
 
@@ -1381,9 +1545,39 @@ impl Agent {
                      adding another provider (more context), or /compact."
                         .into(),
                 ));
+                if let Some(tr) = lifecycle.finish(
+                    crate::run::RunState::Blocked,
+                    crate::run::StopReason::LoopDetected,
+                    "repeated no-progress tool calls detected",
+                ) {
+                    on_event(AgentEvent::RunStateChanged {
+                        run_id: run_id.clone(),
+                        from: tr.from,
+                        to: tr.to,
+                        reason: tr.reason,
+                    });
+                }
                 break;
             }
         }
+        if !lifecycle.state.is_terminal() {
+            if let Some(tr) = lifecycle.finish(
+                crate::run::RunState::Completed,
+                crate::run::StopReason::Completed,
+                "turn finished",
+            ) {
+                on_event(AgentEvent::RunStateChanged {
+                    run_id: run_id.clone(),
+                    from: tr.from,
+                    to: tr.to,
+                    reason: tr.reason,
+                });
+            }
+        }
+        summary.state = lifecycle.state;
+        summary.stop_reason = lifecycle.stop_reason.clone().unwrap_or_default();
+        summary.transitions = lifecycle.transitions.clone();
+        self.last_run = Some(lifecycle);
         Ok(summary)
     }
 }

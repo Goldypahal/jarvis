@@ -11,6 +11,7 @@ pub mod ollama;
 pub mod prompt;
 pub mod routing;
 pub mod rules;
+pub mod run;
 pub mod schedule;
 pub mod secrets;
 pub mod session;
@@ -35,6 +36,7 @@ pub use ollama::{
 };
 pub use routing::{classify_request, RequestClass, RoutingRules};
 pub use rules::Rules;
+pub use run::{RunBudget, RunLifecycle, RunState, StateTransition, StopReason};
 pub use schedule::{next_run_after, CronExpr, SchedulePattern, UnattendedApprover};
 pub use secrets::{mask_secret, SecretFinding, SecretsScanner};
 pub use session::{JsonDir, Session, SessionInfo, SessionStore};
