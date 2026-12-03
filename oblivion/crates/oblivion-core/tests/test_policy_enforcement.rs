@@ -253,3 +253,92 @@ async fn agent_tainted_session_cannot_bypass_approval_with_allow_rule_and_viewer
         .await;
     assert!(!d2.path().join("blocked.txt").exists());
 }
+
+#[tokio::test]
+async fn provider_fallback_preserves_policy_parity() {
+    let _guard = STOP_LOCK.lock().await;
+    reset_emergency_stop();
+
+    // Target 1 always returns 500 -> router falls back to Target 2, which proposes write_file.
+    let fail_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fail_addr = fail_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = fail_listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let body = r#"{"error":"upstream 500"}"#;
+            let resp = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let ok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ok_addr = ok_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let chunks = [
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"fb_1\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"blocked_fb.txt\\\",\\\"content\\\":\\\"x\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"blocked\"}}]}\n\ndata: [DONE]\n\n",
+        ];
+        for body in chunks {
+            if let Ok((mut sock, _)) = ok_listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        }
+    });
+
+    let d = tempfile::tempdir().unwrap();
+    let tb = ToolBox::new(d.path(), Shell::PowerShell, d.path().join(".snap"));
+    let router = Router::new(vec![
+        Target::new(
+            Arc::new(ProviderConfig {
+                name: "primary".into(),
+                base_url: format!("http://{fail_addr}"),
+                api_key: Some("k".into()),
+                headers: vec![],
+                stream_usage: false,
+            }),
+            "m1",
+        ),
+        Target::new(
+            Arc::new(ProviderConfig {
+                name: "fallback".into(),
+                base_url: format!("http://{ok_addr}"),
+                api_key: Some("k".into()),
+                headers: vec![],
+                stream_usage: false,
+            }),
+            "m2",
+        ),
+    ]);
+
+    let approvals = Arc::new(AtomicUsize::new(0));
+    let mut agent = Agent::new(
+        router,
+        tb,
+        Box::new(AllowAllApprover(approvals)),
+        ApprovalMode::Yolo,
+        5,
+        "sys".into(),
+    );
+    agent.policy_engine = PolicyEngine::new(false).with_deny_rules(vec!["write_file:*".into()]);
+
+    let mut noop = |_e| {};
+    agent
+        .run_turn("write blocked file", &mut noop)
+        .await
+        .unwrap();
+    assert!(!d.path().join("blocked_fb.txt").exists());
+}

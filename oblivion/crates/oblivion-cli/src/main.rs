@@ -172,6 +172,10 @@ struct Cli {
     /// Generate a pairing QR code and link for mobile phone access, then exit.
     #[arg(long)]
     phone_pair: bool,
+
+    /// Emit machine-readable JSON output for automation (`FR-084`).
+    #[arg(long)]
+    json: bool,
 }
 
 mod style {
@@ -518,7 +522,19 @@ async fn run() -> Result<()> {
         return Ok(());
     }
     if cli.hardware {
-        print_hardware();
+        if cli.json {
+            let hw = oblivion_core::detect_hardware();
+            let rec = oblivion_core::recommend_model(&hw);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "hardware": hw,
+                    "recommendation": rec
+                }))?
+            );
+        } else {
+            print_hardware();
+        }
         return Ok(());
     }
     if let Some(p) = &cli.set_key {
@@ -561,6 +577,10 @@ async fn run() -> Result<()> {
     }
     if cli.usage {
         let rows = store.usage_today()?;
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+            return Ok(());
+        }
         if rows.is_empty() {
             println!("No model requests yet today (UTC).");
         }
@@ -574,6 +594,10 @@ async fn run() -> Result<()> {
     }
     if cli.sessions {
         let list = store.list_sessions(30)?;
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(&list)?);
+            return Ok(());
+        }
         if list.is_empty() {
             println!("No saved sessions yet.");
         }
@@ -603,6 +627,30 @@ async fn run() -> Result<()> {
     let (targets, skipped) = cfg.targets(&keys::for_provider);
 
     if cli.models {
+        if cli.json {
+            let items: Vec<serde_json::Value> = targets
+                .iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "label": t.label(),
+                        "is_local": t.is_local(),
+                        "used_today": store.requests_today(&t.label()),
+                        "requests_per_day": t.requests_per_day,
+                        "max_input_tokens": t.max_input_tokens,
+                        "checked": t.checked,
+                        "capabilities": t.capabilities,
+                    })
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "targets": items,
+                    "skipped": skipped.iter().map(|s| serde_json::json!({"name": s.name, "reason": s.reason})).collect::<Vec<_>>()
+                }))?
+            );
+            return Ok(());
+        }
         println!("{BOLD}Models, in fallback order:{RESET}");
         for t in &targets {
             let used = store.requests_today(&t.label());

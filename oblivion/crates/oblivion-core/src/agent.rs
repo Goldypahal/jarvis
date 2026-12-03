@@ -1048,7 +1048,8 @@ impl Agent {
                 turn_router = self
                     .router
                     .share()
-                    .for_patterns(vision_patterns, offline_or_private);
+                    .for_patterns(vision_patterns, offline_or_private)
+                    .filter_capabilities(false, true);
             }
 
             if self.secrets_scan_enabled {
