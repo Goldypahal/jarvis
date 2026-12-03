@@ -146,6 +146,94 @@ pub struct Tracer {
     bytes_written: Mutex<u64>,
 }
 
+fn redact_trace_entry(entry: TraceEntry) -> TraceEntry {
+    let scanner = oblivion_core::SecretsScanner::new();
+    match entry {
+        TraceEntry::Start {
+            run_id,
+            timestamp,
+            prompt,
+            cwd,
+        } => TraceEntry::Start {
+            run_id,
+            timestamp,
+            prompt: scanner.redact_text(&prompt),
+            cwd,
+        },
+        TraceEntry::Model { timestamp, label } => TraceEntry::Model { timestamp, label },
+        TraceEntry::Fallback {
+            timestamp,
+            from,
+            reason,
+        } => TraceEntry::Fallback {
+            timestamp,
+            from,
+            reason: scanner.redact_text(&reason),
+        },
+        TraceEntry::ToolStart {
+            timestamp,
+            name,
+            summary,
+            detail,
+        } => TraceEntry::ToolStart {
+            timestamp,
+            name,
+            summary: scanner.redact_text(&summary),
+            detail: scanner.redact_text(&detail),
+        },
+        TraceEntry::ToolEnd {
+            timestamp,
+            name,
+            duration_ms,
+            is_error,
+            preview,
+        } => TraceEntry::ToolEnd {
+            timestamp,
+            name,
+            duration_ms,
+            is_error,
+            preview: scanner.redact_text(&preview),
+        },
+        TraceEntry::Approval {
+            timestamp,
+            id,
+            tool,
+            summary,
+            decision,
+        } => TraceEntry::Approval {
+            timestamp,
+            id,
+            tool,
+            summary: scanner.redact_text(&summary),
+            decision,
+        },
+        TraceEntry::TurnEnd {
+            timestamp,
+            duration_ms,
+            steps,
+            tool_calls,
+            prompt_tokens,
+            completion_tokens,
+            outcome,
+            error,
+        } => TraceEntry::TurnEnd {
+            timestamp,
+            duration_ms,
+            steps,
+            tool_calls,
+            prompt_tokens,
+            completion_tokens,
+            outcome,
+            error: error.map(|e| scanner.redact_text(&e)),
+        },
+        TraceEntry::Notice { timestamp, text } => TraceEntry::Notice {
+            timestamp,
+            text: scanner.redact_text(&text),
+        },
+        TraceEntry::Overflow { timestamp, message } => TraceEntry::Overflow { timestamp, message },
+    }
+}
+
 fn now_iso() -> String {
     Utc::now().to_rfc3339()
 }
@@ -213,6 +301,7 @@ impl Tracer {
     }
 
     pub fn record(&self, entry: TraceEntry) {
+        let entry = redact_trace_entry(entry);
         let mut file_guard = self.file.lock().unwrap();
         let Some(file) = file_guard.as_mut() else {
             return;
@@ -1145,5 +1234,28 @@ mod tests {
         assert!(replay.contains("[TOOL] Tool: read_file"));
         assert!(replay.contains("file contents"));
         assert!(replay.contains("Replay complete:"));
+    }
+
+    #[test]
+    fn trace_redacts_secrets_before_writing() {
+        let dir = tempdir().unwrap();
+        let traces_dir = dir.path().join("traces");
+        let tracer = Tracer::start(
+            &traces_dir,
+            "Deploy using key ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+            dir.path(),
+        )
+        .unwrap();
+        let run_id = tracer.run_id.clone();
+        tracer.record_tool_end(
+            "shell",
+            "token sk-ant-api03-supersecret9876543210 leaked",
+            false,
+        );
+        tracer.finish(1, 1, 10, 10, "done", None);
+
+        let raw = std::fs::read_to_string(traces_dir.join(format!("{run_id}.jsonl"))).unwrap();
+        assert!(!raw.contains("1234567890abcdefghijklmnopqrstuvwxyz"));
+        assert!(!raw.contains("supersecret9876543210"));
     }
 }

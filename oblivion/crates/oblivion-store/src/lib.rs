@@ -3,6 +3,7 @@
 //! every model so free-tier daily limits survive restarts, and long-term memory.
 
 pub mod approval;
+pub mod audit;
 pub mod documents;
 pub mod embedding;
 pub mod knowledge_tools;
@@ -14,6 +15,7 @@ pub mod tools;
 pub use approval::{
     NewNotification, NewPendingApproval, Notification, PendingApproval, UnattendedQueueApprover,
 };
+pub use audit::{AuditEventRecord, NewAuditEvent};
 pub use documents::{
     DocumentChunk, DocumentCollection, DocumentSearchResult, IndexStats, IndexedDocument,
 };

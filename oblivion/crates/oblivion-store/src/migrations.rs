@@ -7,7 +7,7 @@
 use anyhow::Result;
 use rusqlite::Connection;
 
-pub const CURRENT_VERSION: i64 = 7;
+pub const CURRENT_VERSION: i64 = 8;
 
 pub fn migrate(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
@@ -251,6 +251,36 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
         tx.pragma_update(None, "user_version", 7)?;
     }
 
+    if current_version < 8 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS audit_events (
+                seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id         TEXT NOT NULL UNIQUE,
+                timestamp        TEXT NOT NULL,
+                run_id           TEXT NOT NULL,
+                actor            TEXT NOT NULL,
+                action           TEXT NOT NULL,
+                policy_decision  TEXT NOT NULL,
+                outcome          TEXT NOT NULL,
+                details_redacted TEXT NOT NULL,
+                prev_hash        TEXT NOT NULL,
+                event_hash       TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_events_run_id ON audit_events(run_id);
+            CREATE TRIGGER IF NOT EXISTS audit_events_no_update
+            BEFORE UPDATE ON audit_events
+            BEGIN
+                SELECT RAISE(ABORT, 'audit_events is append-only');
+            END;
+            CREATE TRIGGER IF NOT EXISTS audit_events_no_delete
+            BEFORE DELETE ON audit_events
+            BEGIN
+                SELECT RAISE(ABORT, 'audit_events is append-only');
+            END;",
+        )?;
+        tx.pragma_update(None, "user_version", 8)?;
+    }
+
     tx.commit()?;
     Ok(())
 }
@@ -486,7 +516,7 @@ mod tests {
         let v: i64 = conn
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 7);
+        assert_eq!(v, CURRENT_VERSION);
 
         // Verify existing notification preserved
         let n_count: i64 = conn
