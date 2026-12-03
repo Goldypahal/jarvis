@@ -345,9 +345,29 @@ impl Agent {
             return results;
         }
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
+        let parent_role = self.principal.role;
+        let parent_tainted = self.untrusted_content;
+        let strict_offline = self.offline;
+        let max_steps = self.run_budget.max_steps.min(self.max_steps);
+        let root = self.tools.root().to_path_buf();
         let futures = jobs.into_iter().map(|(index, id, label, prompt, model)| {
             let tx = tx.clone();
             let factory = factory.clone();
+            let contract = crate::subagent::DelegationContract {
+                goal: prompt,
+                allowed_tools: crate::subagent::SUBAGENT_TOOLS
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect(),
+                workspace: root.clone(),
+                max_steps,
+                max_web_calls: crate::subagent::SUBAGENT_WEB_CALLS,
+                deadline_secs: 300,
+                output_schema: None,
+                parent_role,
+                parent_tainted,
+                strict_offline,
+            };
             async move {
                 let _ = tx.send(AgentEvent::Sub {
                     index,
@@ -364,9 +384,11 @@ impl Agent {
                         });
                     }
                 };
-                let out = factory.run(&prompt, model.as_deref(), &mut forward).await;
+                let out = factory
+                    .run_with_contract(&contract, model.as_deref(), &mut forward)
+                    .await;
                 let text = match out {
-                    Ok(report) => format!("Report from sub-agent \"{label}\":\n{report}"),
+                    Ok(res) => format!("Report from sub-agent \"{label}\":\n{}", res.report),
                     Err(e) => format!("Error: sub-agent \"{label}\" failed: {e}"),
                 };
                 let _ = tx.send(AgentEvent::Sub {
@@ -1292,6 +1314,13 @@ impl Agent {
             for call in calls {
                 summary.tool_calls += 1;
                 if let Some(text) = task_results.remove(&call.id) {
+                    if !text.starts_with("Error:") {
+                        self.untrusted_content = true;
+                        self.session.untrusted_content = true;
+                        self.policy_engine
+                            .trust
+                            .record(oblivion_policy::TrustLabel::SubagentOutput, "task");
+                    }
                     on_event(AgentEvent::ToolEnd {
                         name: "task".into(),
                         preview: first_lines(&text, 2),
@@ -1305,6 +1334,13 @@ impl Agent {
                     continue;
                 }
                 if let Some(text) = wt_results.remove(&call.id) {
+                    if !text.starts_with("Error:") {
+                        self.untrusted_content = true;
+                        self.session.untrusted_content = true;
+                        self.policy_engine
+                            .trust
+                            .record(oblivion_policy::TrustLabel::SubagentOutput, "worktree_task");
+                    }
                     on_event(AgentEvent::ToolEnd {
                         name: "worktree_task".into(),
                         preview: first_lines(&text, 2),

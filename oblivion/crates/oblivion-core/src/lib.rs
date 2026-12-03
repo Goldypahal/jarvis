@@ -46,7 +46,8 @@ pub use secrets::{mask_secret, SecretFinding, SecretsScanner};
 pub use session::{JsonDir, Session, SessionInfo, SessionStore};
 pub use small_model::{extract_tool_calls_from_text, is_small_model_name, repair_tool_arguments};
 pub use subagent::{
-    task_spec, worktree_task_spec, SubagentFactory, SUBAGENT_TOOLS, WRITE_SUBAGENT_TOOLS,
+    task_spec, worktree_task_spec, DelegationContract, DelegationResult, SubagentFactory,
+    SUBAGENT_TOOLS, WRITE_SUBAGENT_TOOLS,
 };
 pub use voice::{
     is_low_risk_action, AudioBuffer, CloudWhisperTranscriber, LocalPiperSynthesizer,

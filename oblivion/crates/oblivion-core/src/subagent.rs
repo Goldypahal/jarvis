@@ -12,15 +12,96 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
+use oblivion_policy::{Principal, Role as PolicyRole, TrustLabel};
 use oblivion_providers::{Router, ToolSpec};
 use oblivion_tools::{SearchBackend, Shell, ToolBox, ToolProvider};
-use serde_json::json;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::agent::{Agent, AgentEvent, Approver, Decision};
 use crate::config::ApprovalMode;
 use crate::rules::Rules;
 use crate::worktree::WorktreeInfo;
+
+/// Bounded delegation contract governing every subagent invocation (`FR-016`, `FR-017`, `FR-020`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DelegationContract {
+    pub goal: String,
+    pub allowed_tools: Vec<String>,
+    pub workspace: PathBuf,
+    pub max_steps: usize,
+    pub max_web_calls: usize,
+    pub deadline_secs: u64,
+    pub output_schema: Option<Value>,
+    pub parent_role: PolicyRole,
+    pub parent_tainted: bool,
+    pub strict_offline: bool,
+}
+
+impl DelegationContract {
+    /// Intersects requested tools with `base_allowed` and restricts scopes by `parent_role` (`FR-017`).
+    pub fn effective_tools(&self, base_allowed: &[&str]) -> Vec<String> {
+        let mut tools: Vec<String> = if self.allowed_tools.is_empty() {
+            base_allowed.iter().map(|s| (*s).to_string()).collect()
+        } else {
+            self.allowed_tools
+                .iter()
+                .filter(|t| base_allowed.contains(&t.as_str()))
+                .cloned()
+                .collect()
+        };
+        if self.parent_role == PolicyRole::Viewer {
+            tools.retain(|t| {
+                matches!(
+                    t.as_str(),
+                    "read_file" | "glob" | "grep" | "knowledge_search" | "skill"
+                )
+            });
+        }
+        tools
+    }
+}
+
+/// Output returned by a contracted subagent run (`FR-020`).
+#[derive(Debug, Clone)]
+pub struct DelegationResult {
+    pub report: String,
+    pub untrusted: bool,
+    pub trust_label: TrustLabel,
+    pub timed_out: bool,
+}
+
+/// Validates subagent text output against a JSON object schema with `required` fields (`FR-016`).
+pub fn validate_output_against_schema(output: &str, schema: &Value) -> Result<Value, String> {
+    let trimmed = output.trim();
+    let json_slice = if let Some(rest) = trimmed.strip_prefix("```json") {
+        rest.trim().strip_suffix("```").unwrap_or(rest).trim()
+    } else if let Some(rest) = trimmed.strip_prefix("```") {
+        rest.trim().strip_suffix("```").unwrap_or(rest).trim()
+    } else {
+        trimmed
+    };
+    let parsed: Value = serde_json::from_str(json_slice)
+        .map_err(|e| format!("subagent output is not valid JSON for schema: {e}"))?;
+    if schema.get("type").and_then(Value::as_str) == Some("object") && !parsed.is_object() {
+        return Err("subagent output does not match required JSON object schema".into());
+    }
+    if let Some(req) = schema.get("required").and_then(Value::as_array) {
+        let obj = parsed
+            .as_object()
+            .ok_or_else(|| "subagent output must be a JSON object".to_string())?;
+        for field in req.iter().filter_map(Value::as_str) {
+            if !obj.contains_key(field) {
+                return Err(format!(
+                    "subagent output missing required schema field '{field}'"
+                ));
+            }
+        }
+    }
+    Ok(parsed)
+}
 
 /// Tools a sub-agent may use.
 pub const SUBAGENT_TOOLS: &[&str] = &[
@@ -189,18 +270,66 @@ impl SubagentFactory {
         agent
     }
 
-    /// Run one sub-agent job and return its report.
-    pub async fn run(
+    /// Run one bounded sub-agent job enforcing `DelegationContract` (`FR-016`, `FR-017`, `FR-020`).
+    pub async fn run_with_contract(
         &self,
-        prompt: &str,
+        contract: &DelegationContract,
         model: Option<&str>,
         on_event: &mut (dyn FnMut(AgentEvent) + Send),
-    ) -> Result<String, String> {
-        let mut agent = self.spawn(model);
-        let summary = agent
-            .run_turn(prompt, on_event)
-            .await
-            .map_err(|e| format!("sub-agent failed: {e:#}"))?;
+    ) -> Result<DelegationResult, String> {
+        let effective = contract.effective_tools(SUBAGENT_TOOLS);
+        let tool_refs: Vec<&str> = effective.iter().map(String::as_str).collect();
+        let snap = std::env::temp_dir().join("oblivion-subagent-snapshots");
+        let mut tools = ToolBox::new(contract.workspace.clone(), self.shell, snap)
+            .with_search(self.search.clone())
+            .restrict_to(&tool_refs)
+            .allow_reads_in(self.read_roots.clone());
+        if let Some(s) = &self.skills {
+            tools.add_provider(s.clone());
+        }
+        for p in &self.extra_providers {
+            tools.add_provider(p.clone());
+        }
+        let mut router = self.router.share().preferring(&self.prefer);
+        if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
+            let mut pinned = router.share();
+            if pinned.pin(m.trim()) {
+                router = pinned;
+            }
+        }
+        let max_steps = contract.max_steps.min(self.max_steps).max(1);
+        let mut agent = Agent::new(
+            router,
+            tools,
+            Box::new(SubagentApprover),
+            ApprovalMode::Ask,
+            max_steps,
+            self.system_prompt(),
+        );
+        agent.context_tokens = self.context_tokens;
+        agent.max_web_calls = contract.max_web_calls.min(SUBAGENT_WEB_CALLS);
+        agent.offline = contract.strict_offline;
+        agent.untrusted_content = contract.parent_tainted;
+        agent.principal = Principal::new(
+            "subagent",
+            contract.parent_role,
+            contract.workspace.to_string_lossy().to_string(),
+        );
+        agent.set_rules(self.rules.clone());
+
+        let deadline = Duration::from_secs(contract.deadline_secs.max(1));
+        let turn_res =
+            tokio::time::timeout(deadline, agent.run_turn(&contract.goal, on_event)).await;
+        let summary = match turn_res {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => return Err(format!("sub-agent failed: {e:#}")),
+            Err(_) => {
+                return Err(format!(
+                    "sub-agent exceeded deadline of {}s",
+                    contract.deadline_secs
+                ));
+            }
+        };
         let report = agent
             .session
             .messages
@@ -222,7 +351,39 @@ impl SubagentFactory {
                 "\n[note: the sub-agent hit its step limit; the report may be incomplete]",
             );
         }
-        Ok(report)
+        if let Some(ref schema) = contract.output_schema {
+            validate_output_against_schema(&report, schema)?;
+        }
+        Ok(DelegationResult {
+            report,
+            untrusted: true,
+            trust_label: TrustLabel::SubagentOutput,
+            timed_out: false,
+        })
+    }
+
+    /// Run one sub-agent job and return its report.
+    pub async fn run(
+        &self,
+        prompt: &str,
+        model: Option<&str>,
+        on_event: &mut (dyn FnMut(AgentEvent) + Send),
+    ) -> Result<String, String> {
+        let contract = DelegationContract {
+            goal: prompt.to_string(),
+            allowed_tools: SUBAGENT_TOOLS.iter().map(|s| (*s).to_string()).collect(),
+            workspace: self.root.read().unwrap().clone(),
+            max_steps: self.max_steps,
+            max_web_calls: SUBAGENT_WEB_CALLS,
+            deadline_secs: 300,
+            output_schema: None,
+            parent_role: PolicyRole::Operator,
+            parent_tainted: false,
+            strict_offline: false,
+        };
+        self.run_with_contract(&contract, model, on_event)
+            .await
+            .map(|r| r.report)
     }
 
     fn worktree_system_prompt(&self, worktree: &WorktreeInfo) -> String {
