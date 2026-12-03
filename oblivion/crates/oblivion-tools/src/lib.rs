@@ -20,6 +20,11 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use chrono::Utc;
+use oblivion_policy::{
+    ActionDescriptor, ApprovalToken, ApprovalTokenStore, PolicyDecision, PolicyEngine, Principal,
+    Risk as PolicyRisk, Scope, TrustLabel,
+};
 use oblivion_providers::ToolSpec;
 use serde_json::Value;
 
@@ -373,6 +378,164 @@ impl ToolBox {
         }
     }
 
+    /// Builds a typed `ActionDescriptor` for central `oblivion-policy` evaluation (`FR-021`, `FR-030`).
+    pub fn action_descriptor(&self, name: &str, args: &Value) -> ActionDescriptor {
+        let local_risk = self.risk(name, args);
+        let path_arg = || args.get("path").and_then(Value::as_str).unwrap_or("");
+        let (target, scope, risk, reversible) = match name {
+            "read_file" | "glob" | "grep" => {
+                let r = match local_risk {
+                    Risk::Safe => PolicyRisk::Low,
+                    Risk::Ask(_) => PolicyRisk::Medium,
+                };
+                (self.subject(name, args), Scope::ReadWorkspace, r, true)
+            }
+            "write_file" | "edit_file" => {
+                let p = self.resolve(path_arg());
+                let r = if self.inside_root(&p) {
+                    PolicyRisk::Medium
+                } else {
+                    PolicyRisk::High
+                };
+                (self.subject(name, args), Scope::WriteWorkspace, r, true)
+            }
+            "todo" => (
+                self.subject(name, args),
+                Scope::WriteWorkspace,
+                PolicyRisk::Low,
+                true,
+            ),
+            "shell" => (
+                self.subject(name, args),
+                Scope::ExecuteShell,
+                PolicyRisk::High,
+                false,
+            ),
+            "web_fetch" => {
+                let url = args.get("url").and_then(Value::as_str).unwrap_or("");
+                let host = extract_url_host(url);
+                let r = match local_risk {
+                    Risk::Safe => PolicyRisk::Low,
+                    Risk::Ask(_) => PolicyRisk::Medium,
+                };
+                (host, Scope::NetworkEgress, r, false)
+            }
+            "web_search" => {
+                let host = match &self.search {
+                    SearchBackend::DuckDuckGo => "html.duckduckgo.com".to_string(),
+                    SearchBackend::Tavily { .. } => "api.tavily.com".to_string(),
+                    SearchBackend::SearxNg { base_url } => extract_url_host(base_url),
+                };
+                (host, Scope::NetworkEgress, PolicyRisk::Low, false)
+            }
+            "computer" => {
+                let act = args.get("action").and_then(Value::as_str).unwrap_or("");
+                let r = if matches!(act, "screenshot" | "active_window" | "stop" | "reset") {
+                    PolicyRisk::Low
+                } else {
+                    PolicyRisk::High
+                };
+                (self.subject(name, args), Scope::ComputerUse, r, false)
+            }
+            "browser" => {
+                let act = args.get("action").and_then(Value::as_str).unwrap_or("");
+                let target = args
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(extract_url_host)
+                    .filter(|h| !h.is_empty())
+                    .unwrap_or_else(|| "browser".to_string());
+                let r = if matches!(
+                    act,
+                    "click" | "type" | "press" | "select" | "fill" | "submit"
+                ) {
+                    PolicyRisk::Medium
+                } else {
+                    PolicyRisk::Low
+                };
+                (target, Scope::NetworkEgress, r, false)
+            }
+            _ => {
+                let r = match local_risk {
+                    Risk::Safe => PolicyRisk::Low,
+                    Risk::Ask(_) => PolicyRisk::Medium,
+                };
+                let sc = if r == PolicyRisk::Low {
+                    Scope::ReadWorkspace
+                } else {
+                    Scope::WriteWorkspace
+                };
+                (self.subject(name, args), sc, r, true)
+            }
+        };
+
+        ActionDescriptor {
+            action: name.to_string(),
+            target,
+            params: args.clone(),
+            risk,
+            required_scope: scope,
+            reversible,
+            data_to_send: None,
+        }
+    }
+
+    /// Evaluates `oblivion-policy` immediately before executing `name` (`FR-022`, `FR-031`–`FR-036`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_with_policy(
+        &self,
+        name: &str,
+        args: &Value,
+        policy: &mut PolicyEngine,
+        principal: &Principal,
+        run_id: &str,
+        token: Option<&ApprovalToken>,
+        token_store: &mut ApprovalTokenStore,
+    ) -> ToolOutput {
+        let descriptor = self.action_descriptor(name, args);
+        if is_emergency_stopped()
+            && matches!(
+                descriptor.required_scope,
+                Scope::ExecuteShell | Scope::ComputerUse | Scope::WriteWorkspace
+            )
+            && !matches!(name, "todo")
+        {
+            return ToolOutput::err(
+                "POLICY_BLOCK: emergency stop is active; side-effecting tool execution is halted",
+            );
+        }
+
+        match policy.evaluate(
+            principal,
+            run_id,
+            &descriptor,
+            token,
+            token_store,
+            Utc::now(),
+        ) {
+            PolicyDecision::Allow { .. } => {
+                let out = self.execute(name, args).await;
+                if !out.is_error && out.untrusted {
+                    let label = match name {
+                        "web_fetch" | "web_search" | "browser" => TrustLabel::ExternalWeb,
+                        "read_file" | "knowledge_search" => TrustLabel::ExternalDocument,
+                        _ if self.provider_for(name).is_some() => TrustLabel::McpOutput,
+                        _ => TrustLabel::ExternalDocument,
+                    };
+                    policy
+                        .trust
+                        .record(label, format!("{name}:{}", descriptor.target));
+                }
+                out
+            }
+            PolicyDecision::RequireApproval { request, reason } => ToolOutput::err(format!(
+                "APPROVAL_REQUIRED ({}): {reason}",
+                request.request_id
+            )),
+            PolicyDecision::Deny { code, reason } => ToolOutput::err(format!("{code}: {reason}")),
+        }
+    }
+
     pub async fn execute(&self, name: &str, args: &Value) -> ToolOutput {
         if !self.permitted(name) {
             return ToolOutput::err(format!(
@@ -437,6 +600,20 @@ impl ToolBox {
             Err(e) => ToolOutput::err(e),
         }
     }
+}
+
+fn extract_url_host(url: &str) -> String {
+    url.trim()
+        .strip_prefix("http://")
+        .or_else(|| url.trim().strip_prefix("https://"))
+        .unwrap_or(url.trim())
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Keep the head and tail of long output; models need both ends of logs.

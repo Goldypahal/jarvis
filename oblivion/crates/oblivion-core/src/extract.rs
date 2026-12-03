@@ -387,6 +387,7 @@ mod tests {
             requests_per_day: None,
             max_input_tokens: None,
             checked: None,
+            capabilities: Default::default(),
         };
         let router = Router::new(vec![target]);
 
@@ -432,6 +433,7 @@ mod tests {
             requests_per_day: None,
             max_input_tokens: None,
             checked: None,
+            capabilities: Default::default(),
         };
         let router = Router::new(vec![target]);
 
@@ -474,6 +476,7 @@ mod tests {
             requests_per_day: None,
             max_input_tokens: None,
             checked: None,
+            capabilities: Default::default(),
         };
         let mut agent = crate::Agent::new(
             Router::new(vec![target]),

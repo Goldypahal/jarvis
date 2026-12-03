@@ -289,6 +289,7 @@ impl Model {
                 self.items.clear();
                 self.lanes.clear();
             }
+            UiEvent::RunStateChanged { .. } => {}
             UiEvent::Quit => self.quit = true,
         }
     }

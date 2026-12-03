@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/oblivion-policy",
     "crates/oblivion-providers",
     "crates/oblivion-tools",
     "crates/oblivion-skills",
@@ -31,6 +32,7 @@ tempfile = "3"
 base64 = "0.22"
 regex = "1.13.1"
 
+oblivion-policy = { path = "crates/oblivion-policy" }
 oblivion-providers = { path = "crates/oblivion-providers" }
 oblivion-tools = { path = "crates/oblivion-tools" }
 oblivion-skills = { path = "crates/oblivion-skills" }

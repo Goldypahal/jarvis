@@ -3,6 +3,7 @@
 //! every model so free-tier daily limits survive restarts, and long-term memory.
 
 pub mod approval;
+pub mod audit;
 pub mod documents;
 pub mod embedding;
 pub mod knowledge_tools;
@@ -14,6 +15,7 @@ pub mod tools;
 pub use approval::{
     NewNotification, NewPendingApproval, Notification, PendingApproval, UnattendedQueueApprover,
 };
+pub use audit::{AuditEventRecord, NewAuditEvent};
 pub use documents::{
     DocumentChunk, DocumentCollection, DocumentSearchResult, IndexStats, IndexedDocument,
 };
@@ -274,11 +276,107 @@ impl Store {
             Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "busy_timeout", 3000)?;
+        let current_version: i64 = conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
+        if current_version > 0 && current_version < migrations::CURRENT_VERSION && path.exists() {
+            Self::create_pre_migration_backup(&conn, path, current_version)?;
+        }
         migrations::migrate(&mut conn)?;
+        Self::verify_connection_integrity(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             embedder: RwLock::new(None),
         })
+    }
+
+    fn create_pre_migration_backup(
+        conn: &Connection,
+        db_path: &Path,
+        from_version: i64,
+    ) -> Result<std::path::PathBuf> {
+        let parent = db_path.parent().unwrap_or_else(|| Path::new("."));
+        let backup_dir = parent.join("backups");
+        std::fs::create_dir_all(&backup_dir)?;
+        let stem = db_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("oblivion");
+        let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+        let backup_path = backup_dir.join(format!(
+            "{stem}.pre_v{}_to_v{}_{ts}.db",
+            from_version,
+            migrations::CURRENT_VERSION
+        ));
+        Self::backup_connection(conn, &backup_path)?;
+        Ok(backup_path)
+    }
+
+    fn backup_connection(conn: &Connection, dest: &Path) -> Result<()> {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if dest.exists() {
+            std::fs::remove_file(dest)?;
+        }
+        let dest_str = dest
+            .to_str()
+            .with_context(|| format!("non-UTF8 backup path: {}", dest.display()))?;
+        conn.execute("VACUUM INTO ?1", params![dest_str])
+            .with_context(|| format!("SQLite VACUUM INTO failed for {}", dest.display()))?;
+        let dst = Connection::open(dest)
+            .with_context(|| format!("cannot open backup destination {}", dest.display()))?;
+        Self::verify_connection_integrity(&dst)?;
+        Ok(())
+    }
+
+    fn verify_connection_integrity(conn: &Connection) -> Result<()> {
+        let result: String = conn.query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
+        if result != "ok" {
+            anyhow::bail!("SQLite integrity_check failed: {result}");
+        }
+        Ok(())
+    }
+
+    /// Runs `PRAGMA integrity_check` on the live store.
+    pub fn integrity_check(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        Self::verify_connection_integrity(&conn)
+    }
+
+    /// Creates a consistent point-in-time backup at `dest` and verifies its integrity.
+    pub fn backup_to(&self, dest: &Path) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        Self::backup_connection(&conn, dest)
+    }
+
+    /// Verifies `backup_path` integrity and restores it to `target_path`.
+    pub fn restore_from(backup_path: &Path, target_path: &Path) -> Result<()> {
+        if !backup_path.exists() {
+            anyhow::bail!("backup file does not exist: {}", backup_path.display());
+        }
+        {
+            let conn = Connection::open(backup_path)
+                .with_context(|| format!("cannot open backup {}", backup_path.display()))?;
+            Self::verify_connection_integrity(&conn)?;
+        }
+        if let Some(parent) = target_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = std::path::PathBuf::from(format!("{}{}", target_path.display(), suffix));
+            if sidecar.exists() {
+                std::fs::remove_file(&sidecar)?;
+            }
+        }
+        std::fs::copy(backup_path, target_path).with_context(|| {
+            format!(
+                "failed to restore {} to {}",
+                backup_path.display(),
+                target_path.display()
+            )
+        })?;
+        let restored = Connection::open(target_path)?;
+        Self::verify_connection_integrity(&restored)?;
+        Ok(())
     }
 
     pub fn in_memory() -> Result<Self> {

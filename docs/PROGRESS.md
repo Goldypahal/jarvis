@@ -4,7 +4,7 @@ The agent ticks items here as it finishes them: `- [x] item — 2026-11-18, <com
 Blocked items stay unticked with `BLOCKED (...)`. Problem IDs refer to `ANALYSIS_AND_ROADMAP.md`.
 Split any item that turns out bigger than about 400 changed lines.
 
-Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `roadmap/m10`
+Current milestone: **Jarvis v3.0 Phase P0 — Trustworthy foundation** · Branch: `roadmap/v3-p0`
 
 ---
 
@@ -119,6 +119,46 @@ Current milestone: **Month 10 — phone, polish, release → v2.0** · Branch: `
 - [x] 100 evals, nightly run, README badge — 2026-11-28, 800b1da, expanded evals from 80 to 100 tasks (+20 tasks 81-100 covering scheduler, MCP connectors, worktrees, hooks, gallery, phone pairing & trace replay); created .github/workflows/evals-nightly.yml scheduled runner with --nightly flag and badge generator; updated README.md with shields.io badges; pytest: 105 passed; cargo test: 328 passed; clippy: 0 warnings; cargo fmt: clean
 - [x] Docs: install, first hour, safety model, writing a skill, adding a connector — 2026-11-28, 47396a9, authored comprehensive guides (INSTALL.md, FIRST_HOUR.md covering 5 distinct task types, SAFETY_MODEL.md with S5/S7 defense-in-depth, WRITING_A_SKILL.md, ADDING_A_CONNECTOR.md); linked in README.md; pytest: 111 passed; cargo test: 328 passed; clippy: 0 warnings; cargo fmt: clean
 - [x] Full security review → tag `v2.0` — 2026-11-28, milestone_v2_check.rs, cargo test: 330 passed; pytest: 111 passed; clippy: 0 warnings; cargo fmt: clean; verified all S-items (S1–S9) closed with 0 open vulnerabilities; verified new user first-hour walkthrough of 5 distinct task types (coding, documents, voice/phone, automations, computer use); all 100 evals runnable; ready for v2.0 release tag
+
+---
+
+## Jarvis v3.0 (`docs/SRS_V3.md`)
+
+### Phase P0 — Trustworthy foundation
+- [x] `oblivion-policy` crate: typed `PolicyDecision`, `Principal`, `Scope`, `Risk`, `TrustLabel`, `EgressDecision`, one-time `ApprovalToken` (bound to action, target, params hash, principal, run, expiry) & tests (`FR-021`, `FR-022`, `FR-030`–`FR-034`, `FR-049`) — 2026-12-01, roadmap/v3-p0, cargo test: 351 passed (6/6 in oblivion-policy); clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
+- [x] Wire `oblivion-policy` into `oblivion-tools` & `oblivion-core`: enforce policy immediately before tool execution, taint propagation, bound approval tokens, emergency stop (`FR-022`, `FR-031`–`FR-036`) — 2026-12-01, roadmap/v3-p0, cargo test: 354 passed (3/3 in test_policy_enforcement); clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
+- [x] Run lifecycle state machine & budgets: unique `run_id`, validated state transitions (`Completed`, `Partial`, `Blocked`, `Failed`, `Cancelled`, `TimedOut`), limits (steps, tokens, time, tool calls, parallelism, cost), loop termination (`FR-008`, `FR-009`, `FR-012`, `FR-014`) — 2026-12-01, roadmap/v3-p0, cargo test: 357 passed (3/3 in test_run_lifecycle); clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
+- [x] Inspectable plan & postcondition verification: plan structure for complex multi-step tasks and deterministic postcondition checks before reporting success (`FR-007`, `FR-010`, `NFR-006`) — 2026-12-01, roadmap/v3-p0, cargo test: 360 passed (3/3 in test_plan_postconditions); clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
+- [x] Bounded subagent delegation contracts: goal, allowed tools, workspace, budget, deadline, output schema; restrictive privilege inheritance and untrusted child validation (`FR-016`, `FR-017`, `FR-020`) — 2026-12-03, roadmap/v3-p0, cargo test: 363 passed (3/3 in test_subagent_contracts); clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
+- [x] Versioned `/api/v1` gateway API, structured error model (Section 8.3), unauthenticated `/api/v1/health`, and local owner session auth/lock + turn serialization (`FR-001`, `FR-003`, `FR-006`, `FR-081`, `FR-086`) — 2026-12-03, roadmap/v3-p0, cargo test -p oblivion-cli: 73 passed (including test_v1_gateway_health_lock_version_and_turn_conflict); clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
+- [x] Structured event envelope (`seq`, `event_id`, `run_id`, `actor`, `action`, `policy_decision`, `outcome`), append-only audit ledger, secret redaction in traces/logs (`FR-075`–`FR-077`, `NFR-014`) — 2026-12-03, roadmap/v3-p0, cargo test -p oblivion-store: 43 passed (1/1 test_audit_ledger); trace tests: 12 passed (including trace_redacts_secrets_before_writing); clippy: 0 warnings; cargo fmt: clean
+- [x] CLI `--json` contract & stable exit codes, provider capability metadata + policy parity on fallback, strict offline zero-egress enforcement (`FR-045`, `FR-048`, `FR-049`, `FR-084`, `NFR-016`) — 2026-12-03, roadmap/v3-p0, cargo test -p oblivion-providers: 13 passed; test_policy_enforcement: 4 passed; oblivion --hardware --json verified; clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
+- [x] Pre-migration automatic SQLite backup, integrity check & restore drill; P0 milestone security & regression verification (`FR-088`, `NFR-017`, `NFR-020`) — 2026-12-03, roadmap/v3-p0, cargo test --workspace: 370 passed (including 2/2 test_backup_restore); clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed; evals --check-only: 100/100 valid
+
+### Phase P1 — Competitive core
+- [ ] `oblivion-workflows` crate: durable `WorkflowDefinition`, `WorkflowRun`, `StepRun`, DAG validation, persisted state (`FR-052`, `FR-053`)
+- [ ] Workflow reliability: bounded exponential backoff + jitter, idempotency keys (zero duplicate side effects), crash/restart checkpoint resume, compensation/rollback (`FR-011`, `FR-054`, `FR-059`, `NFR-007`)
+- [ ] Workflow approvals & triggers: pause/resume on approval queue, timezone-aware DST-safe cron, webhook HMAC/replay validation, NL workflow preview before activation (`FR-055`–`FR-058`, `FR-060`)
+- [ ] Orchestration enhancements: bounded parallel step execution, evidence-driven plan revision, delegation inspection/cancel (`FR-013`, `FR-015`, `FR-018`, `FR-019`)
+- [ ] Provider health probes, circuit breakers, cost caps, capability-based routing trace (`FR-047`, `FR-050`, `FR-051`)
+- [ ] `oblivion-connectors` crate: integrity-verified manifests, revocable least-privilege scopes, SDK + conformance test suite, install/update/rollback (`FR-061`–`FR-063`, `FR-067`, `FR-068`)
+- [ ] Memory provenance labels, non-resurrection after compaction/delete, secret-redacting compaction, read-only trace replay (`FR-040`–`FR-044`, `FR-078`–`FR-080`)
+
+### Phase P2 — Reach and UX
+- [ ] Channel adapter SDK & inbound untrusted pairing/allowlist enforcement (`FR-065`, `FR-066`)
+- [ ] Certified messaging adapters: Telegram & Discord (`FR-064`; live bot tests BLOCKED without credentials)
+- [ ] Certified messaging adapters: Slack & WhatsApp (`FR-064`; live workspace/API tests BLOCKED without credentials)
+- [ ] Mobile protocol v3: short-lived pairing codes, device-bound tokens, revocation, separate mic/cam/screen grants (`FR-072`–`FR-074`)
+- [ ] Unified desktop v3 control center, capability negotiation, UI evidence vs model text distinction, WCAG 2.2 AA audit (`FR-082`, `FR-083`, `NFR-011`, `NFR-012`)
+
+### Phase P3 — Business edition
+- [ ] Multi-user workspace RBAC (`Owner`, `Admin`, `Operator`, `Developer`, `Viewer`), policy profiles, isolated agent profiles (`FR-002`, `FR-005`, `FR-035`)
+- [ ] Admin control surface, retention policies, encrypted backup/restore, audit exports (`FR-085`, Section 9.1)
+
+### Phase P4 — Ecosystem, Benchmark & GA
+- [ ] BLOCKED (needs user): Code-signing certificate & Windows SmartScreen/update signature verification (`FR-089`, `R-09`)
+- [ ] BLOCKED (needs user): Pinned OpenClaw comparative benchmark suite (`Section 12`)
+- [ ] BLOCKED (needs user): 500-hour release-candidate soak test & external penetration test (`Section 2.4`, `Section 10.3`)
 
 ---
 

@@ -115,6 +115,12 @@ pub enum UiEvent {
         busy: bool,
     },
     State(StateView),
+    RunStateChanged {
+        run_id: String,
+        from: oblivion_core::RunState,
+        to: oblivion_core::RunState,
+        reason: String,
+    },
     /// `/exit` was typed.
     Quit,
 }
@@ -211,6 +217,17 @@ impl From<AgentEvent> for UiEvent {
                 index,
                 label,
                 event: Box::new(UiEvent::from(*event)),
+            },
+            AgentEvent::RunStateChanged {
+                run_id,
+                from,
+                to,
+                reason,
+            } => UiEvent::RunStateChanged {
+                run_id,
+                from,
+                to,
+                reason,
             },
         }
     }
@@ -433,6 +450,7 @@ pub struct Controls {
     cancel: Arc<Notify>,
     busy: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    locked: Arc<AtomicBool>,
 }
 
 impl Controls {
@@ -447,6 +465,27 @@ impl Controls {
 
     pub fn busy(&self) -> bool {
         self.busy.load(Ordering::SeqCst)
+    }
+
+    /// Sets the busy flag (used by tests).
+    #[cfg(test)]
+    pub fn set_busy(&self, val: bool) {
+        self.busy.store(val, Ordering::SeqCst);
+    }
+
+    /// Locks the local owner session, blocking protected control-plane requests (`FR-001`).
+    pub fn lock(&self) {
+        self.locked.store(true, Ordering::SeqCst);
+    }
+
+    /// Unlocks the local owner session after valid authentication (`FR-001`).
+    pub fn unlock(&self) {
+        self.locked.store(false, Ordering::SeqCst);
+    }
+
+    /// Returns true if the local owner session is currently locked.
+    pub fn is_locked(&self) -> bool {
+        self.locked.load(Ordering::SeqCst)
     }
 
     pub fn send(&self, input: impl Into<UserInput>) {
@@ -514,6 +553,7 @@ impl Worker {
             cancel: cancel.clone(),
             busy: busy.clone(),
             stop: stop.clone(),
+            locked: Arc::new(AtomicBool::new(false)),
         };
         (
             Self {

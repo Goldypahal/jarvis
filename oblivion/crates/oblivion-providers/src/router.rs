@@ -5,12 +5,35 @@
 //! when the request is bigger than its free-tier limit, or when it has used
 //! its daily request allowance (tracked by an optional [`UsageLedger`]).
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::client::{Client, ProviderConfig, ProviderError, StreamEvent};
 use crate::types::{estimate_tokens, Completion, Message, ToolSpec, Usage};
+
+/// Capability metadata declared per model target (`FR-045`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderCapabilities {
+    pub tool_calling: bool,
+    pub streaming: bool,
+    pub vision: bool,
+    pub structured_output: bool,
+    pub context_tokens: u32,
+}
+
+impl Default for ProviderCapabilities {
+    fn default() -> Self {
+        Self {
+            tool_calling: true,
+            streaming: true,
+            vision: false,
+            structured_output: true,
+            context_tokens: 16_384,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -22,16 +45,28 @@ pub struct Target {
     pub requests_per_day: Option<u32>,
     /// Date limits were last verified (YYYY-MM-DD).
     pub checked: Option<String>,
+    /// Declared capability metadata for capability-aware routing (`FR-045`).
+    pub capabilities: ProviderCapabilities,
 }
 
 impl Target {
     pub fn new(provider: Arc<ProviderConfig>, model: impl Into<String>) -> Self {
+        let model_str: String = model.into();
+        let lower = model_str.to_ascii_lowercase();
+        let vision = lower.contains("vision")
+            || lower.contains("llava")
+            || lower.contains("gemini")
+            || lower.contains("gpt-4o");
         Self {
             provider,
-            model: model.into(),
+            model: model_str,
             max_input_tokens: None,
             requests_per_day: None,
             checked: None,
+            capabilities: ProviderCapabilities {
+                vision,
+                ..Default::default()
+            },
         }
     }
 
@@ -168,6 +203,23 @@ impl Router {
                 .unwrap_or(usize::MAX)
         });
 
+        self
+    }
+
+    /// Excludes targets lacking required capabilities when compatible targets exist (`FR-045`).
+    pub fn filter_capabilities(mut self, require_tools: bool, require_vision: bool) -> Self {
+        let compatible: Vec<Target> = self
+            .targets
+            .iter()
+            .filter(|t| {
+                (!require_tools || t.capabilities.tool_calling)
+                    && (!require_vision || t.capabilities.vision)
+            })
+            .cloned()
+            .collect();
+        if !compatible.is_empty() {
+            self.targets = compatible;
+        }
         self
     }
 
@@ -444,5 +496,16 @@ mod tests {
         assert_eq!(r.largest_input_budget(), Some(100_000));
         let r = Router::new(vec![target("a", Some(8000), None), target("b", None, None)]);
         assert_eq!(r.largest_input_budget(), None);
+    }
+
+    #[test]
+    fn filter_capabilities_excludes_unsupported_vision_targets() {
+        let text_only = target("groq", None, None);
+        let mut vision = target("gemini", None, None);
+        vision.capabilities.vision = true;
+        let r = Router::new(vec![text_only, vision]);
+        let filtered = r.filter_capabilities(true, true);
+        assert_eq!(filtered.targets().len(), 1);
+        assert_eq!(filtered.targets()[0].label(), "gemini/m");
     }
 }

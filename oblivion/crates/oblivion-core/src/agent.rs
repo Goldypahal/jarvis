@@ -72,15 +72,26 @@ pub enum AgentEvent {
         label: String,
         event: Box<AgentEvent>,
     },
+    /// Validated run lifecycle state transition (`FR-008`, `FR-012`).
+    RunStateChanged {
+        run_id: String,
+        from: crate::run::RunState,
+        to: crate::run::RunState,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct TurnSummary {
+    pub run_id: String,
     pub steps: usize,
     pub tool_calls: usize,
     pub usage: Usage,
     pub models: Vec<String>,
     pub hit_step_limit: bool,
+    pub state: crate::run::RunState,
+    pub stop_reason: crate::run::StopReason,
+    pub transitions: Vec<crate::run::StateTransition>,
 }
 
 pub struct Agent {
@@ -125,6 +136,21 @@ pub struct Agent {
     pub secrets_scan_enabled: bool,
     /// When true, user permanently approved sending secrets in this session.
     pub secrets_always_allowed: bool,
+    /// Authenticated principal executing turns in this session (`FR-001`, `FR-003`).
+    pub principal: oblivion_policy::Principal,
+    /// Central policy engine enforced immediately before tool execution (`FR-022`).
+    pub policy_engine: oblivion_policy::PolicyEngine,
+    /// Bound one-time approval token store (`FR-033`).
+    pub approval_tokens: oblivion_policy::ApprovalTokenStore,
+    /// Execution budgets enforced per run (`FR-009`).
+    pub run_budget: crate::run::RunBudget,
+    /// Lifecycle state and transition log of the most recent run (`FR-008`).
+    pub last_run: Option<crate::run::RunLifecycle>,
+    /// Optional inspectable plan and postconditions enforced before completion (`FR-007`, `FR-010`).
+    pub active_plan: Option<crate::plan::ExecutionPlan>,
+    /// Clause count threshold for auto-generating an `ExecutionPlan`.
+    pub plan_complexity_threshold: usize,
+    run_seq: u64,
     base_system_prompt: String,
     rules: Rules,
     store: Option<Arc<dyn SessionStore>>,
@@ -150,6 +176,7 @@ impl Agent {
         session
             .messages
             .push(Message::system(system_prompt.clone()));
+        let workspace_id = session.workspace.to_string_lossy().to_string();
         let mut secrets_scanner = crate::secrets::SecretsScanner::new();
         secrets_scanner.load_workspace_env(tools.root());
         secrets_scanner.index_env_vars();
@@ -177,6 +204,21 @@ impl Agent {
             secrets_scanner,
             secrets_scan_enabled: true,
             secrets_always_allowed: false,
+            principal: oblivion_policy::Principal::new(
+                "local-owner",
+                oblivion_policy::Role::Owner,
+                workspace_id,
+            ),
+            policy_engine: oblivion_policy::PolicyEngine::new(false),
+            approval_tokens: oblivion_policy::ApprovalTokenStore::default(),
+            run_budget: crate::run::RunBudget {
+                max_steps,
+                ..Default::default()
+            },
+            last_run: None,
+            active_plan: None,
+            plan_complexity_threshold: 3,
+            run_seq: 0,
             base_system_prompt: system_prompt,
             rules: Rules::default(),
             store: None,
@@ -303,9 +345,29 @@ impl Agent {
             return results;
         }
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
+        let parent_role = self.principal.role;
+        let parent_tainted = self.untrusted_content;
+        let strict_offline = self.offline;
+        let max_steps = self.run_budget.max_steps.min(self.max_steps);
+        let root = self.tools.root().to_path_buf();
         let futures = jobs.into_iter().map(|(index, id, label, prompt, model)| {
             let tx = tx.clone();
             let factory = factory.clone();
+            let contract = crate::subagent::DelegationContract {
+                goal: prompt,
+                allowed_tools: crate::subagent::SUBAGENT_TOOLS
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect(),
+                workspace: root.clone(),
+                max_steps,
+                max_web_calls: crate::subagent::SUBAGENT_WEB_CALLS,
+                deadline_secs: 300,
+                output_schema: None,
+                parent_role,
+                parent_tainted,
+                strict_offline,
+            };
             async move {
                 let _ = tx.send(AgentEvent::Sub {
                     index,
@@ -322,9 +384,11 @@ impl Agent {
                         });
                     }
                 };
-                let out = factory.run(&prompt, model.as_deref(), &mut forward).await;
+                let out = factory
+                    .run_with_contract(&contract, model.as_deref(), &mut forward)
+                    .await;
                 let text = match out {
-                    Ok(report) => format!("Report from sub-agent \"{label}\":\n{report}"),
+                    Ok(res) => format!("Report from sub-agent \"{label}\":\n{}", res.report),
                     Err(e) => format!("Error: sub-agent \"{label}\" failed: {e}"),
                 };
                 let _ = tx.send(AgentEvent::Sub {
@@ -494,6 +558,7 @@ impl Agent {
         }
         self.untrusted_content = old.untrusted_content;
         self.untrusted_sources = old.untrusted_sources.clone();
+        self.policy_engine.trust.tainted = old.untrusted_content;
         self.secrets_scanner.load_workspace_env(&old.workspace);
         self.session = old;
         self.repair();
@@ -522,6 +587,8 @@ impl Agent {
         }
         self.untrusted_content = false;
         self.untrusted_sources.clear();
+        self.policy_engine.trust.tainted = false;
+        self.policy_engine.trust.sources.clear();
         self.secrets_always_allowed = false;
         self.secrets_scanner.load_workspace_env(&workspace);
         self.session = s;
@@ -538,6 +605,8 @@ impl Agent {
     pub fn clear_untrusted(&mut self) {
         self.untrusted_content = false;
         self.untrusted_sources.clear();
+        self.policy_engine.trust.tainted = false;
+        self.policy_engine.trust.sources.clear();
         self.session.untrusted_content = false;
         self.session.untrusted_sources.clear();
         self.save();
@@ -806,6 +875,38 @@ impl Agent {
         on_event: &mut (dyn FnMut(AgentEvent) + Send),
     ) -> Result<TurnSummary> {
         self.turn_marks.push(self.tools.journal().mark());
+        self.run_seq += 1;
+        let run_id = format!("run-{}-{}", self.session.id, self.run_seq);
+        let mut lifecycle = crate::run::RunLifecycle::new(run_id.clone());
+        let transition_emit =
+            |lc: &mut crate::run::RunLifecycle,
+             to: crate::run::RunState,
+             reason: &str,
+             cb: &mut (dyn FnMut(AgentEvent) + Send)| {
+                if let Ok(tr) = lc.transition(to, reason) {
+                    cb(AgentEvent::RunStateChanged {
+                        run_id: lc.run_id.clone(),
+                        from: tr.from,
+                        to: tr.to,
+                        reason: tr.reason,
+                    });
+                }
+            };
+        transition_emit(
+            &mut lifecycle,
+            crate::run::RunState::Planning,
+            "assembling context and routing",
+            on_event,
+        );
+        self.policy_engine.strict_offline = self.offline;
+        self.policy_engine.trust.tainted = self.untrusted_content;
+        let auto_generated_plan = self.active_plan.is_none();
+        if auto_generated_plan {
+            self.active_plan =
+                crate::plan::ExecutionPlan::from_request(user_text, self.plan_complexity_threshold);
+        }
+        let mut executed_tools: Vec<(String, bool)> = Vec::new();
+        let mut last_assistant_text = String::new();
         let mut effective_system = self.base_system_prompt.clone();
         if let Some(ref recall) = self.memory_recall {
             let project = self.tools.root().to_string_lossy();
@@ -861,7 +962,19 @@ impl Agent {
         }
 
         let specs = self.all_specs();
-        let mut summary = TurnSummary::default();
+        let mut summary = TurnSummary {
+            run_id: run_id.clone(),
+            ..Default::default()
+        };
+        let mut effective_budget = self.run_budget.clone();
+        effective_budget.max_steps = effective_budget.max_steps.min(self.max_steps);
+        let turn_start = std::time::Instant::now();
+        transition_emit(
+            &mut lifecycle,
+            crate::run::RunState::Running,
+            "starting agent execution loop",
+            on_event,
+        );
         // Loop guard: free models sometimes forget a result and repeat the exact
         // same call; refuse the third identical call and stop if it keeps happening.
         let mut repeats: std::collections::HashMap<String, usize> =
@@ -873,29 +986,52 @@ impl Agent {
         // new page is progress, not a repeat.
         let mut page_hash = 0u64;
         // Steps before the end at which the model is told to wrap up.
-        let warn_at = if self.max_steps > 8 {
-            self.max_steps - 4
+        let warn_at = if effective_budget.max_steps > 8 {
+            effective_budget.max_steps - 4
         } else {
             usize::MAX
         };
         let mut turn_approved_secrets = false;
 
         loop {
-            if summary.steps >= self.max_steps {
-                summary.hit_step_limit = true;
-                on_event(AgentEvent::Notice(format!(
-                    "Stopped after {} steps (agent.max_steps). Say \"continue\" to keep going.",
-                    self.max_steps
-                )));
+            let total_tokens =
+                (summary.usage.prompt_tokens + summary.usage.completion_tokens) as u64;
+            let elapsed_secs = turn_start.elapsed().as_secs();
+            let est_cost_usd = (total_tokens as f64) * 0.000_001;
+            if let Some((stop_reason, term_state)) = effective_budget.check_exhausted(
+                summary.steps,
+                total_tokens,
+                elapsed_secs,
+                summary.tool_calls,
+                est_cost_usd,
+            ) {
+                summary.hit_step_limit =
+                    matches!(stop_reason, crate::run::StopReason::StepLimitReached);
+                let msg = match &stop_reason {
+                    crate::run::StopReason::StepLimitReached => format!(
+                        "Stopped after {} steps (agent.max_steps). Say \"continue\" to keep going.",
+                        effective_budget.max_steps
+                    ),
+                    other => format!("Stopped: execution budget exhausted ({other:?})."),
+                };
+                on_event(AgentEvent::Notice(msg.clone()));
+                if let Some(tr) = lifecycle.finish(term_state, stop_reason, msg) {
+                    on_event(AgentEvent::RunStateChanged {
+                        run_id: run_id.clone(),
+                        from: tr.from,
+                        to: tr.to,
+                        reason: tr.reason,
+                    });
+                }
                 break;
             }
             summary.steps += 1;
-            let last_step = summary.steps == self.max_steps;
+            let last_step = summary.steps == effective_budget.max_steps;
             if summary.steps == warn_at {
                 self.session.messages.push(Message::user(format!(
                     "[Oblivion] Only {} steps are left for this request. Stop gathering information. \
                      Finish any file you are writing, then give your final answer with what you already have.",
-                    self.max_steps - warn_at + 1
+                    effective_budget.max_steps - warn_at + 1
                 )));
             } else if last_step {
                 self.session.messages.push(Message::user(
@@ -912,7 +1048,8 @@ impl Agent {
                 turn_router = self
                     .router
                     .share()
-                    .for_patterns(vision_patterns, offline_or_private);
+                    .for_patterns(vision_patterns, offline_or_private)
+                    .filter_capabilities(false, true);
             }
 
             if self.secrets_scan_enabled {
@@ -943,6 +1080,12 @@ impl Agent {
                                     .collect::<Vec<_>>()
                                     .join("\n")
                             );
+                        transition_emit(
+                            &mut lifecycle,
+                            crate::run::RunState::WaitingApproval,
+                            "awaiting approval for outgoing secrets",
+                            on_event,
+                        );
                         let decision = call_approver(&*self.approver, "outgoing_secrets", &prompt);
                         match decision {
                             Decision::No => {
@@ -953,12 +1096,41 @@ impl Agent {
                                     "Request aborted: outgoing secrets sending was denied by user."
                                         .into(),
                                 ));
+                                if let Some(tr) = lifecycle.finish(
+                                    crate::run::RunState::Blocked,
+                                    crate::run::StopReason::ApprovalDenied,
+                                    "outgoing secrets denied by user",
+                                ) {
+                                    on_event(AgentEvent::RunStateChanged {
+                                        run_id: run_id.clone(),
+                                        from: tr.from,
+                                        to: tr.to,
+                                        reason: tr.reason,
+                                    });
+                                }
+                                summary.state = lifecycle.state;
+                                summary.stop_reason =
+                                    lifecycle.stop_reason.clone().unwrap_or_default();
+                                summary.transitions = lifecycle.transitions.clone();
+                                self.last_run = Some(lifecycle);
                                 return Ok(summary);
                             }
                             Decision::Yes => {
+                                transition_emit(
+                                    &mut lifecycle,
+                                    crate::run::RunState::Running,
+                                    "outgoing secrets approved",
+                                    on_event,
+                                );
                                 turn_approved_secrets = true;
                             }
                             Decision::Always => {
+                                transition_emit(
+                                    &mut lifecycle,
+                                    crate::run::RunState::Running,
+                                    "outgoing secrets always approved",
+                                    on_event,
+                                );
                                 self.secrets_always_allowed = true;
                                 turn_approved_secrets = true;
                             }
@@ -986,11 +1158,40 @@ impl Agent {
                         on_event(AgentEvent::Notice(format!(
                             "Stopped after {} steps (agent.max_steps); the final summary request failed: {e}. \
                              Say \"continue\" to keep going.",
-                            self.max_steps
+                            effective_budget.max_steps
                         )));
+                        if let Some(tr) = lifecycle.finish(
+                            crate::run::RunState::Partial,
+                            crate::run::StopReason::StepLimitReached,
+                            "step limit reached during final summary",
+                        ) {
+                            on_event(AgentEvent::RunStateChanged {
+                                run_id: run_id.clone(),
+                                from: tr.from,
+                                to: tr.to,
+                                reason: tr.reason,
+                            });
+                        }
                         break;
                     }
-                    Err(e) => return Err(e.into()),
+                    Err(e) => {
+                        if let Some(tr) = lifecycle.finish(
+                            crate::run::RunState::Failed,
+                            crate::run::StopReason::ProviderError {
+                                message: e.to_string(),
+                            },
+                            "provider completion failed",
+                        ) {
+                            on_event(AgentEvent::RunStateChanged {
+                                run_id: run_id.clone(),
+                                from: tr.from,
+                                to: tr.to,
+                                reason: tr.reason,
+                            });
+                        }
+                        self.last_run = Some(lifecycle);
+                        return Err(e.into());
+                    }
                 }
             };
             if completion.message.content.is_some() {
@@ -1013,6 +1214,9 @@ impl Agent {
                     "The model returned an empty reply.".into(),
                 ));
             }
+            if let Some(ref text_content) = msg.content {
+                last_assistant_text = text_content.clone();
+            }
             let mut calls = msg.tool_calls.clone();
             if calls.is_empty() && self.is_small_model_active() {
                 if let Some(ref text_content) = msg.content {
@@ -1031,6 +1235,50 @@ impl Agent {
             self.save();
 
             if calls.is_empty() {
+                if let Some(ref plan) = self.active_plan {
+                    let todos = self.tools.todos().items();
+                    let report = crate::plan::verify_postconditions(
+                        self.tools.root(),
+                        &plan.postconditions,
+                        &last_assistant_text,
+                        &executed_tools,
+                        &todos,
+                    );
+                    if !report.passed {
+                        let msg = format!(
+                            "Postcondition verification failed: {}",
+                            report.failures.join("; ")
+                        );
+                        on_event(AgentEvent::Notice(msg.clone()));
+                        if let Some(tr) = lifecycle.finish(
+                            crate::run::RunState::Failed,
+                            crate::run::StopReason::PostconditionFailed {
+                                message: report.failures.join("; "),
+                            },
+                            msg,
+                        ) {
+                            on_event(AgentEvent::RunStateChanged {
+                                run_id: run_id.clone(),
+                                from: tr.from,
+                                to: tr.to,
+                                reason: tr.reason,
+                            });
+                        }
+                        break;
+                    }
+                }
+                if let Some(tr) = lifecycle.finish(
+                    crate::run::RunState::Completed,
+                    crate::run::StopReason::Completed,
+                    "completed with final response",
+                ) {
+                    on_event(AgentEvent::RunStateChanged {
+                        run_id: run_id.clone(),
+                        from: tr.from,
+                        to: tr.to,
+                        reason: tr.reason,
+                    });
+                }
                 break;
             }
             if last_step {
@@ -1044,8 +1292,20 @@ impl Agent {
                 summary.hit_step_limit = true;
                 on_event(AgentEvent::Notice(format!(
                     "Stopped after {} steps (agent.max_steps). Say \"continue\" to keep going.",
-                    self.max_steps
+                    effective_budget.max_steps
                 )));
+                if let Some(tr) = lifecycle.finish(
+                    crate::run::RunState::Partial,
+                    crate::run::StopReason::StepLimitReached,
+                    "step limit reached with unanswered tool calls",
+                ) {
+                    on_event(AgentEvent::RunStateChanged {
+                        run_id: run_id.clone(),
+                        from: tr.from,
+                        to: tr.to,
+                        reason: tr.reason,
+                    });
+                }
                 break;
             }
 
@@ -1055,6 +1315,13 @@ impl Agent {
             for call in calls {
                 summary.tool_calls += 1;
                 if let Some(text) = task_results.remove(&call.id) {
+                    if !text.starts_with("Error:") {
+                        self.untrusted_content = true;
+                        self.session.untrusted_content = true;
+                        self.policy_engine
+                            .trust
+                            .record(oblivion_policy::TrustLabel::SubagentOutput, "task");
+                    }
                     on_event(AgentEvent::ToolEnd {
                         name: "task".into(),
                         preview: first_lines(&text, 2),
@@ -1068,6 +1335,13 @@ impl Agent {
                     continue;
                 }
                 if let Some(text) = wt_results.remove(&call.id) {
+                    if !text.starts_with("Error:") {
+                        self.untrusted_content = true;
+                        self.session.untrusted_content = true;
+                        self.policy_engine
+                            .trust
+                            .record(oblivion_policy::TrustLabel::SubagentOutput, "worktree_task");
+                    }
                     on_event(AgentEvent::ToolEnd {
                         name: "worktree_task".into(),
                         preview: first_lines(&text, 2),
@@ -1176,7 +1450,7 @@ impl Agent {
                 let pre_approved = matches!(verdict, Verdict::Allow(_));
                 if let Some(question) = self
                     .needs_approval(&name, &risk, &args)
-                    .filter(|_| !pre_approved)
+                    .filter(|_| !pre_approved || self.untrusted_content)
                 {
                     let decision = call_approver(&*self.approver, &name, &question);
                     match decision {
@@ -1194,6 +1468,40 @@ impl Agent {
                         Decision::Yes => {}
                     }
                 }
+
+                // Mint a one-time bound ApprovalToken when required by policy_engine
+                // (explicitly approved above, or pre-authorized by non-tainted session mode).
+                self.policy_engine.strict_offline = self.offline;
+                self.policy_engine.trust.tainted = self.untrusted_content;
+                let descriptor = self.tools.action_descriptor(&name, &args);
+                let bound_token = match self.policy_engine.evaluate(
+                    &self.principal,
+                    &run_id,
+                    &descriptor,
+                    None,
+                    &mut self.approval_tokens,
+                    chrono::Utc::now(),
+                ) {
+                    oblivion_policy::PolicyDecision::RequireApproval { request, .. } => {
+                        Some(self.approval_tokens.issue(
+                            &request,
+                            chrono::Duration::seconds(60),
+                            chrono::Utc::now(),
+                        ))
+                    }
+                    oblivion_policy::PolicyDecision::Deny { code, reason } => {
+                        let msg = format!("{code}: {reason}");
+                        on_event(AgentEvent::Blocked {
+                            name: name.clone(),
+                            rule: msg.clone(),
+                        });
+                        self.session
+                            .messages
+                            .push(Message::tool_result(&call.id, msg));
+                        continue;
+                    }
+                    oblivion_policy::PolicyDecision::Allow { .. } => None,
+                };
 
                 // Run pre-tool hooks
                 let root_path = self.tools.root().to_path_buf();
@@ -1221,7 +1529,19 @@ impl Agent {
                     }
                 }
 
-                let out = self.tools.execute(&name, &args).await;
+                let out = self
+                    .tools
+                    .execute_with_policy(
+                        &name,
+                        &args,
+                        &mut self.policy_engine,
+                        &self.principal,
+                        &run_id,
+                        bound_token.as_ref(),
+                        &mut self.approval_tokens,
+                    )
+                    .await;
+                executed_tools.push((name.clone(), out.is_error));
 
                 // Run post-tool hooks
                 match self
@@ -1311,9 +1631,39 @@ impl Agent {
                      adding another provider (more context), or /compact."
                         .into(),
                 ));
+                if let Some(tr) = lifecycle.finish(
+                    crate::run::RunState::Blocked,
+                    crate::run::StopReason::LoopDetected,
+                    "repeated no-progress tool calls detected",
+                ) {
+                    on_event(AgentEvent::RunStateChanged {
+                        run_id: run_id.clone(),
+                        from: tr.from,
+                        to: tr.to,
+                        reason: tr.reason,
+                    });
+                }
                 break;
             }
         }
+        if !lifecycle.state.is_terminal() {
+            if let Some(tr) = lifecycle.finish(
+                crate::run::RunState::Completed,
+                crate::run::StopReason::Completed,
+                "turn finished",
+            ) {
+                on_event(AgentEvent::RunStateChanged {
+                    run_id: run_id.clone(),
+                    from: tr.from,
+                    to: tr.to,
+                    reason: tr.reason,
+                });
+            }
+        }
+        summary.state = lifecycle.state;
+        summary.stop_reason = lifecycle.stop_reason.clone().unwrap_or_default();
+        summary.transitions = lifecycle.transitions.clone();
+        self.last_run = Some(lifecycle);
         Ok(summary)
     }
 }

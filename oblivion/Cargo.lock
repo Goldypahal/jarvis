@@ -2249,6 +2249,7 @@ dependencies = [
  "chrono",
  "dirs",
  "futures-util",
+ "oblivion-policy",
  "oblivion-providers",
  "oblivion-tools",
  "regex",
@@ -2270,6 +2271,17 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "oblivion-policy"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -2322,8 +2334,10 @@ dependencies = [
 name = "oblivion-tools"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "globset",
  "ignore",
+ "oblivion-policy",
  "oblivion-providers",
  "regex",
  "reqwest 0.12.28",

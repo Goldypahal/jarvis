@@ -234,7 +234,7 @@ impl WebState {
         svc
     }
 
-    fn authorized(&self, headers: &HeaderMap, query: &HashMap<String, String>) -> bool {
+    fn token_matches(&self, headers: &HeaderMap, query: &HashMap<String, String>) -> bool {
         let given = headers
             .get("x-oblivion-token")
             .or_else(|| headers.get("x-jarvis-token"))
@@ -250,6 +250,216 @@ impl WebState {
         }
         false
     }
+
+    fn authorized(&self, headers: &HeaderMap, query: &HashMap<String, String>) -> bool {
+        !self.controls.is_locked() && self.token_matches(headers, query)
+    }
+
+    fn check_v1_access(
+        &self,
+        headers: &HeaderMap,
+        query: &HashMap<String, String>,
+    ) -> Option<Response> {
+        if let Some(ver) = headers
+            .get("x-jarvis-api-version")
+            .and_then(|v| v.to_str().ok())
+        {
+            let norm = ver.trim().to_ascii_lowercase();
+            if norm != "v1" && norm != "1" {
+                return Some(v1_error(
+                    StatusCode::UPGRADE_REQUIRED,
+                    GatewayErrorCode::UnsupportedCapability,
+                    format!("Unsupported API version '{ver}'. This runtime serves /api/v1."),
+                    "Upgrade or configure your client to use /api/v1.",
+                ));
+            }
+        }
+        if !self.token_matches(headers, query) {
+            return Some(v1_error(
+                StatusCode::UNAUTHORIZED,
+                GatewayErrorCode::Authentication,
+                "Missing or invalid owner authentication token.",
+                "Provide a valid x-oblivion-token or x-jarvis-token header.",
+            ));
+        }
+        if self.controls.is_locked() {
+            return Some(v1_error(
+                StatusCode::UNAUTHORIZED,
+                GatewayErrorCode::Authentication,
+                "Session is locked.",
+                "Unlock via POST /api/v1/auth/unlock with the owner token.",
+            ));
+        }
+        None
+    }
+}
+
+/// Machine-readable error categories required by SRS Section 8.3.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[allow(dead_code)]
+pub enum GatewayErrorCode {
+    Validation,
+    Authentication,
+    Authorization,
+    PolicyBlock,
+    ApprovalRequired,
+    ProviderUnavailable,
+    RateLimited,
+    ToolFailure,
+    Timeout,
+    Conflict,
+    StorageFailure,
+    UnsupportedCapability,
+    Internal,
+}
+
+fn v1_error(
+    status: StatusCode,
+    code: GatewayErrorCode,
+    message: impl Into<String>,
+    recovery: impl Into<String>,
+) -> Response {
+    (
+        status,
+        Json(serde_json::json!({
+            "error": {
+                "code": code,
+                "message": message.into(),
+                "recovery": recovery.into(),
+                "api_version": "v1"
+            }
+        })),
+    )
+        .into_response()
+}
+
+/// Unauthenticated readiness/health endpoint disclosing no secrets or private state (`FR-086`).
+async fn v1_health(State(st): State<WebState>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "status": "ok",
+            "api_version": "v1",
+            "runtime_version": env!("CARGO_PKG_VERSION"),
+            "locked": st.controls.is_locked(),
+            "busy": st.controls.busy()
+        })),
+    )
+}
+
+async fn v1_status(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(resp) = st.check_v1_access(&headers, &q) {
+        return resp;
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "running": true,
+            "api_version": "v1",
+            "runtime_version": env!("CARGO_PKG_VERSION"),
+            "locked": st.controls.is_locked(),
+            "busy": st.controls.busy()
+        })),
+    )
+        .into_response()
+}
+
+async fn v1_auth_lock(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(resp) = st.check_v1_access(&headers, &q) {
+        return resp;
+    }
+    st.controls.lock();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "locked": true, "api_version": "v1" })),
+    )
+        .into_response()
+}
+
+async fn v1_auth_unlock(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !st.token_matches(&headers, &q) {
+        return v1_error(
+            StatusCode::UNAUTHORIZED,
+            GatewayErrorCode::Authentication,
+            "Invalid owner token for unlock.",
+            "Supply the local owner token in x-oblivion-token.",
+        );
+    }
+    st.controls.unlock();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "locked": false, "api_version": "v1" })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct V1SendBody {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    voice: bool,
+    #[serde(default)]
+    images: Vec<oblivion_core::ImageAttachment>,
+    #[serde(default)]
+    queue: bool,
+}
+
+async fn v1_send(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<V1SendBody>,
+) -> Response {
+    if let Some(resp) = st.check_v1_access(&headers, &q) {
+        return resp;
+    }
+    if body.text.trim().is_empty() && body.images.is_empty() {
+        return v1_error(
+            StatusCode::BAD_REQUEST,
+            GatewayErrorCode::Validation,
+            "Request body must contain non-empty 'text' or at least one image.",
+            "Provide 'text' or 'images' and retry.",
+        );
+    }
+    if st.controls.busy() && !body.queue {
+        return v1_error(
+            StatusCode::CONFLICT,
+            GatewayErrorCode::Conflict,
+            "A turn is already in progress on this session.",
+            "Wait for TurnEnd, cancel the active turn, or pass queue=true.",
+        );
+    }
+    let text = if body.text.trim().is_empty() && !body.images.is_empty() {
+        "Describe this image.".to_string()
+    } else {
+        body.text
+    };
+    if body.voice {
+        st.controls.send_voice(text);
+    } else if !body.images.is_empty() {
+        st.controls.send_with_images(text, body.images);
+    } else {
+        st.controls.send(text);
+    }
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "accepted": true, "api_version": "v1" })),
+    )
+        .into_response()
 }
 
 fn content_type(path: &str) -> &'static str {
@@ -516,6 +726,29 @@ pub fn router(state: WebState) -> Router {
         .route("/phone", get(phone_page))
         .route("/mobile", get(phone_page))
         .route("/static/{*path}", get(static_file))
+        // Versioned /api/v1 control plane (FR-001, FR-006, FR-081, FR-086)
+        .route("/api/v1/health", get(v1_health))
+        .route("/api/v1/status", get(v1_status))
+        .route("/api/v1/auth/lock", post(v1_auth_lock))
+        .route("/api/v1/auth/unlock", post(v1_auth_unlock))
+        .route("/api/v1/events", get(events))
+        .route("/api/v1/send", post(v1_send))
+        .route("/api/v1/approve", post(approve))
+        .route("/api/v1/cancel", post(cancel))
+        .route(
+            "/api/v1/sessions",
+            get(list_or_search_sessions).post(create_or_switch_session),
+        )
+        .route("/api/v1/models", get(get_models))
+        .route(
+            "/api/v1/memory",
+            get(list_or_search_memories).post(create_memory),
+        )
+        .route(
+            "/api/v1/schedules",
+            get(list_schedules_handler).post(create_schedule_handler),
+        )
+        .route("/api/v1/approvals", get(list_approvals_handler))
         // Live stream and controls
         .route("/events", get(events))
         .route("/api/oblivion/events", get(events))
@@ -7563,5 +7796,130 @@ mod live {
         assert!(sse_text.contains(&run_id));
 
         std::env::remove_var("OBLIVION_TRACES_DIR");
+    }
+
+    #[tokio::test]
+    async fn test_v1_gateway_health_lock_version_and_turn_conflict() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(oblivion_store::Store::open(&tmp.path().join("db.sqlite")).unwrap());
+        let (tx, _rx) = crate::app::channels();
+        let approvals = crate::app::Approvals::new(tx.clone());
+        let tools = oblivion_tools::ToolBox::new(
+            tmp.path(),
+            oblivion_tools::Shell::PowerShell,
+            tmp.path().join(".snap"),
+        );
+        let agent = oblivion_core::Agent::new(
+            oblivion_providers::Router::new(vec![]),
+            tools,
+            approvals.approver(),
+            oblivion_core::ApprovalMode::Ask,
+            5,
+            "sys".into(),
+        );
+        let (_worker, controls) = crate::app::Worker::new(
+            agent,
+            Arc::new(oblivion_skills::SkillSet::default()),
+            Arc::new(oblivion_mcp::McpHub::new(vec![])),
+            false,
+            tx,
+            approvals,
+        );
+        let token = "test-v1-owner-token-1234567890abcdef";
+        let state = WebState {
+            token: Arc::from(token),
+            controls: controls.clone(),
+            bus: Arc::new(Bus::default()),
+            store,
+            ollama: None,
+            routing: Arc::new(std::sync::RwLock::new(Default::default())),
+            config_path: None,
+            voice_transcriber: None,
+            voice_synthesizer: None,
+            wake_word_enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            scheduler: None,
+            worktree_manager: None,
+            phone_manager: None,
+        };
+        let app = router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Unauthenticated /api/v1/health succeeds without leaking secrets/workspace
+        let h = client
+            .get(format!("{base}/api/v1/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(h.status(), StatusCode::OK);
+        let h_body: serde_json::Value = h.json().await.unwrap();
+        assert_eq!(h_body["status"], "ok");
+        assert_eq!(h_body["api_version"], "v1");
+        assert!(h_body.get("workspace").is_none());
+
+        // 2. Unsupported API version returns structured error envelope
+        let old = client
+            .get(format!("{base}/api/v1/status"))
+            .header("x-oblivion-token", token)
+            .header("x-jarvis-api-version", "v99")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(old.status(), StatusCode::UPGRADE_REQUIRED);
+        let old_json: serde_json::Value = old.json().await.unwrap();
+        assert_eq!(old_json["error"]["code"], "UNSUPPORTED_CAPABILITY");
+
+        // 3. Lock blocks authenticated /api/v1/status until unlocked
+        let lock_res = client
+            .post(format!("{base}/api/v1/auth/lock"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(lock_res.status(), StatusCode::OK);
+
+        let locked_status = client
+            .get(format!("{base}/api/v1/status"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(locked_status.status(), StatusCode::UNAUTHORIZED);
+
+        let unlock_res = client
+            .post(format!("{base}/api/v1/auth/unlock"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unlock_res.status(), StatusCode::OK);
+
+        // 4. Busy turn serialization returns 409 CONFLICT unless queue=true
+        controls.set_busy(true);
+        let conflict = client
+            .post(format!("{base}/api/v1/send"))
+            .header("x-oblivion-token", token)
+            .json(&serde_json::json!({"text": "hello"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        let conflict_json: serde_json::Value = conflict.json().await.unwrap();
+        assert_eq!(conflict_json["error"]["code"], "CONFLICT");
+
+        let queued = client
+            .post(format!("{base}/api/v1/send"))
+            .header("x-oblivion-token", token)
+            .json(&serde_json::json!({"text": "hello", "queue": true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(queued.status(), StatusCode::ACCEPTED);
+        controls.set_busy(false);
     }
 }
