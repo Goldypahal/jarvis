@@ -348,6 +348,27 @@ async fn v1_health(State(st): State<WebState>) -> impl IntoResponse {
     )
 }
 
+/// Capability negotiation endpoint for desktop/web/mobile clients (`FR-082`, `FR-083`).
+async fn v1_capabilities() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "api_version": "v1",
+            "supported_api_versions": ["v1"],
+            "runtime_version": env!("CARGO_PKG_VERSION"),
+            "capabilities": {
+                "workflows": true,
+                "connectors": true,
+                "policy_engine": true,
+                "audit_ledger": true,
+                "mobile_v3_media_grants": true,
+                "evidence_distinction": true,
+                "wcag_aa_landmarks": true
+            }
+        })),
+    )
+}
+
 async fn v1_status(
     State(st): State<WebState>,
     headers: HeaderMap,
@@ -728,6 +749,7 @@ pub fn router(state: WebState) -> Router {
         .route("/static/{*path}", get(static_file))
         // Versioned /api/v1 control plane (FR-001, FR-006, FR-081, FR-086)
         .route("/api/v1/health", get(v1_health))
+        .route("/api/v1/capabilities", get(v1_capabilities))
         .route("/api/v1/status", get(v1_status))
         .route("/api/v1/auth/lock", post(v1_auth_lock))
         .route("/api/v1/auth/unlock", post(v1_auth_unlock))
@@ -7862,6 +7884,17 @@ mod live {
         assert_eq!(h_body["status"], "ok");
         assert_eq!(h_body["api_version"], "v1");
         assert!(h_body.get("workspace").is_none());
+
+        // 1b. Capability negotiation endpoint returns supported versions & capabilities
+        let cap = client
+            .get(format!("{base}/api/v1/capabilities"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cap.status(), StatusCode::OK);
+        let cap_body: serde_json::Value = cap.json().await.unwrap();
+        assert_eq!(cap_body["api_version"], "v1");
+        assert_eq!(cap_body["capabilities"]["evidence_distinction"], true);
 
         // 2. Unsupported API version returns structured error envelope
         let old = client

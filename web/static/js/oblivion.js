@@ -934,5 +934,25 @@
     window.JarvisOblivionSend = function (text, isVoice = false) {
         send(text, isVoice);
     };
+    window.JarvisV3 = {
+        async negotiateCapabilities() {
+            const res = await fetch("/api/v1/capabilities");
+            if (!res.ok) throw new Error(`capabilities failed: ${res.status}`);
+            return res.json();
+        },
+        renderSourceBadge(kind) {
+            const el = document.createElement("span");
+            if (kind === "evidence") {
+                el.className = "ob-evidence-badge";
+                el.dataset.source = "tool-evidence";
+                el.textContent = "Verified Evidence";
+            } else {
+                el.className = "ob-model-text-badge";
+                el.dataset.source = "model-text";
+                el.textContent = "Model Response";
+            }
+            return el;
+        }
+    };
     document.addEventListener("DOMContentLoaded", init);
 })();

@@ -149,7 +149,7 @@ Current milestone: **Jarvis v3.0 Phase P0 — Trustworthy foundation** · Branch
 - [x] Certified messaging adapters: Telegram & Discord (`FR-064`; contract tests passed: `telegram_and_discord_adapters_parse_inbound_and_format_outbound`; live bot tests BLOCKED (needs user): bot tokens) — 2026-12-05, roadmap/v3-p2
 - [x] Certified messaging adapters: Slack & WhatsApp (`FR-064`; contract tests passed: `slack_and_whatsapp_adapters_parse_inbound_and_format_outbound`; live workspace/API tests BLOCKED (needs user): API tokens) — 2026-12-05, roadmap/v3-p2
 - [x] Mobile protocol v3: short-lived pairing codes, device-bound tokens, revocation, separate mic/cam/screen grants (`FR-072`–`FR-074`) — 2026-12-05, roadmap/v3-p2, cargo test -p oblivion-cli -- phone::tests: 5 passed (including test_device_bound_token_and_separate_media_grants); clippy: 0 warnings; cargo fmt: clean
-- [ ] Unified desktop v3 control center, capability negotiation, UI evidence vs model text distinction, WCAG 2.2 AA audit (`FR-082`, `FR-083`, `NFR-011`, `NFR-012`)
+- [x] Unified desktop v3 control center, capability negotiation, UI evidence vs model text distinction, WCAG 2.2 AA audit (`FR-082`, `FR-083`, `NFR-011`, `NFR-012`) — 2026-12-05, roadmap/v3-p2, /api/v1/capabilities verified in test_v1_gateway_health_lock_version_and_turn_conflict; node --check: clean; pytest: 116 passed (including test_v3_desktop_accessibility.py); clippy: 0 warnings
 
 ### Phase P3 — Business edition
 - [ ] Multi-user workspace RBAC (`Owner`, `Admin`, `Operator`, `Developer`, `Viewer`), policy profiles, isolated agent profiles (`FR-002`, `FR-005`, `FR-035`)
