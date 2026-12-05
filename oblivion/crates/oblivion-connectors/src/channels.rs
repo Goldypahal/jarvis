@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use thiserror::Error;
 
 /// Supported messaging channel types.
@@ -166,4 +166,181 @@ pub trait ChannelAdapter {
         raw_payload: &Value,
     ) -> std::result::Result<InboundMessage, ChannelError>;
     fn format_outbound(&self, msg: &OutboundMessage) -> std::result::Result<Value, ChannelError>;
+}
+
+/// Telegram Bot API adapter (`FR-064`).
+pub struct TelegramAdapter {
+    pub bot_username: String,
+}
+
+impl ChannelAdapter for TelegramAdapter {
+    fn kind(&self) -> ChannelKind {
+        ChannelKind::Telegram
+    }
+
+    fn parse_inbound(&self, raw: &Value) -> std::result::Result<InboundMessage, ChannelError> {
+        let msg = raw
+            .get("message")
+            .ok_or_else(|| ChannelError::MalformedPayload("missing message".into()))?;
+        let chat_id = msg["chat"]["id"]
+            .as_i64()
+            .map(|id| id.to_string())
+            .ok_or_else(|| ChannelError::MalformedPayload("missing message.chat.id".into()))?;
+        let chat_type = msg["chat"]["type"].as_str().unwrap_or("private");
+        let text = msg["text"]
+            .as_str()
+            .ok_or_else(|| ChannelError::MalformedPayload("missing message.text".into()))?;
+        let is_group = chat_type == "group" || chat_type == "supergroup";
+        let mentioned_bot = text.contains(&format!("@{}", self.bot_username));
+        Ok(InboundMessage {
+            channel: ChannelKind::Telegram,
+            account_id: self.bot_username.clone(),
+            peer_id: chat_id,
+            is_group,
+            mentioned_bot,
+            text: text.to_string(),
+            untrusted: true,
+        })
+    }
+
+    fn format_outbound(&self, msg: &OutboundMessage) -> std::result::Result<Value, ChannelError> {
+        let mut payload = json!({ "chat_id": msg.peer_id, "text": msg.text });
+        if let Some(ref reply) = msg.reply_to {
+            payload["reply_to_message_id"] = json!(reply);
+        }
+        Ok(payload)
+    }
+}
+
+/// Discord Gateway / REST adapter (`FR-064`).
+pub struct DiscordAdapter {
+    pub bot_user_id: String,
+}
+
+impl ChannelAdapter for DiscordAdapter {
+    fn kind(&self) -> ChannelKind {
+        ChannelKind::Discord
+    }
+
+    fn parse_inbound(&self, raw: &Value) -> std::result::Result<InboundMessage, ChannelError> {
+        let channel_id = raw["channel_id"]
+            .as_str()
+            .ok_or_else(|| ChannelError::MalformedPayload("missing channel_id".into()))?;
+        let content = raw["content"]
+            .as_str()
+            .ok_or_else(|| ChannelError::MalformedPayload("missing content".into()))?;
+        let is_group = raw.get("guild_id").and_then(Value::as_str).is_some();
+        let mentioned_bot = raw["mentions"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .any(|m| m["id"].as_str() == Some(self.bot_user_id.as_str()))
+            })
+            .unwrap_or(false)
+            || content.contains(&format!("<@{}>", self.bot_user_id));
+        Ok(InboundMessage {
+            channel: ChannelKind::Discord,
+            account_id: self.bot_user_id.clone(),
+            peer_id: channel_id.to_string(),
+            is_group,
+            mentioned_bot,
+            text: content.to_string(),
+            untrusted: true,
+        })
+    }
+
+    fn format_outbound(&self, msg: &OutboundMessage) -> std::result::Result<Value, ChannelError> {
+        let mut payload = json!({ "content": msg.text });
+        if let Some(ref reply) = msg.reply_to {
+            payload["message_reference"] = json!({ "message_id": reply });
+        }
+        Ok(payload)
+    }
+}
+
+/// Slack Events API / Web API adapter (`FR-064`).
+pub struct SlackAdapter {
+    pub bot_user_id: String,
+}
+
+impl ChannelAdapter for SlackAdapter {
+    fn kind(&self) -> ChannelKind {
+        ChannelKind::Slack
+    }
+
+    fn parse_inbound(&self, raw: &Value) -> std::result::Result<InboundMessage, ChannelError> {
+        let ev = raw
+            .get("event")
+            .ok_or_else(|| ChannelError::MalformedPayload("missing event".into()))?;
+        let channel_id = ev["channel"]
+            .as_str()
+            .ok_or_else(|| ChannelError::MalformedPayload("missing event.channel".into()))?;
+        let text = ev["text"]
+            .as_str()
+            .ok_or_else(|| ChannelError::MalformedPayload("missing event.text".into()))?;
+        let channel_type = ev["channel_type"].as_str().unwrap_or("channel");
+        let is_group = channel_type != "im";
+        let mentioned_bot = text.contains(&format!("<@{}>", self.bot_user_id));
+        Ok(InboundMessage {
+            channel: ChannelKind::Slack,
+            account_id: self.bot_user_id.clone(),
+            peer_id: channel_id.to_string(),
+            is_group,
+            mentioned_bot,
+            text: text.to_string(),
+            untrusted: true,
+        })
+    }
+
+    fn format_outbound(&self, msg: &OutboundMessage) -> std::result::Result<Value, ChannelError> {
+        let mut payload = json!({ "channel": msg.peer_id, "text": msg.text });
+        if let Some(ref ts) = msg.reply_to {
+            payload["thread_ts"] = json!(ts);
+        }
+        Ok(payload)
+    }
+}
+
+/// WhatsApp Cloud API adapter (`FR-064`).
+pub struct WhatsAppAdapter {
+    pub phone_number_id: String,
+}
+
+impl ChannelAdapter for WhatsAppAdapter {
+    fn kind(&self) -> ChannelKind {
+        ChannelKind::WhatsApp
+    }
+
+    fn parse_inbound(&self, raw: &Value) -> std::result::Result<InboundMessage, ChannelError> {
+        let msg = raw["entry"][0]["changes"][0]["value"]["messages"][0]
+            .as_object()
+            .ok_or_else(|| ChannelError::MalformedPayload("missing WhatsApp messages[0]".into()))?;
+        let from = msg
+            .get("from")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ChannelError::MalformedPayload("missing from".into()))?;
+        let text = msg
+            .get("text")
+            .and_then(|t| t.get("body"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| ChannelError::MalformedPayload("missing text.body".into()))?;
+        Ok(InboundMessage {
+            channel: ChannelKind::WhatsApp,
+            account_id: self.phone_number_id.clone(),
+            peer_id: from.to_string(),
+            is_group: false,
+            mentioned_bot: false,
+            text: text.to_string(),
+            untrusted: true,
+        })
+    }
+
+    fn format_outbound(&self, msg: &OutboundMessage) -> std::result::Result<Value, ChannelError> {
+        Ok(json!({
+            "messaging_product": "whatsapp",
+            "to": msg.peer_id,
+            "type": "text",
+            "text": { "body": msg.text }
+        }))
+    }
 }

@@ -146,8 +146,8 @@ Current milestone: **Jarvis v3.0 Phase P0 — Trustworthy foundation** · Branch
 
 ### Phase P2 — Reach and UX
 - [x] Channel adapter SDK & inbound untrusted pairing/allowlist enforcement (`FR-065`, `FR-066`) — 2026-12-05, roadmap/v3-p2, cargo test -p oblivion-connectors: 3 passed (1/1 channel_sdk); clippy: 0 warnings; cargo fmt: clean
-- [ ] Certified messaging adapters: Telegram & Discord (`FR-064`; live bot tests BLOCKED without credentials)
-- [ ] Certified messaging adapters: Slack & WhatsApp (`FR-064`; live workspace/API tests BLOCKED without credentials)
+- [x] Certified messaging adapters: Telegram & Discord (`FR-064`; contract tests passed: `telegram_and_discord_adapters_parse_inbound_and_format_outbound`; live bot tests BLOCKED (needs user): bot tokens) — 2026-12-05, roadmap/v3-p2
+- [x] Certified messaging adapters: Slack & WhatsApp (`FR-064`; contract tests passed: `slack_and_whatsapp_adapters_parse_inbound_and_format_outbound`; live workspace/API tests BLOCKED (needs user): API tokens) — 2026-12-05, roadmap/v3-p2
 - [ ] Mobile protocol v3: short-lived pairing codes, device-bound tokens, revocation, separate mic/cam/screen grants (`FR-072`–`FR-074`)
 - [ ] Unified desktop v3 control center, capability negotiation, UI evidence vs model text distinction, WCAG 2.2 AA audit (`FR-082`, `FR-083`, `NFR-011`, `NFR-012`)
 
