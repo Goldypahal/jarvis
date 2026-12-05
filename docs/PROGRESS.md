@@ -145,7 +145,7 @@ Current milestone: **Jarvis v3.0 Phase P0 — Trustworthy foundation** · Branch
 - [x] Memory provenance labels, non-resurrection after compaction/delete, secret-redacting compaction, read-only trace replay (`FR-040`–`FR-044`, `FR-078`–`FR-080`) — 2026-12-05, roadmap/v3-p1, cargo test -p oblivion-store: 47 passed (2/2 test_memory_provenance_and_compaction); trace::tests: 8 passed; clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
 
 ### Phase P2 — Reach and UX
-- [ ] Channel adapter SDK & inbound untrusted pairing/allowlist enforcement (`FR-065`, `FR-066`)
+- [x] Channel adapter SDK & inbound untrusted pairing/allowlist enforcement (`FR-065`, `FR-066`) — 2026-12-05, roadmap/v3-p2, cargo test -p oblivion-connectors: 3 passed (1/1 channel_sdk); clippy: 0 warnings; cargo fmt: clean
 - [ ] Certified messaging adapters: Telegram & Discord (`FR-064`; live bot tests BLOCKED without credentials)
 - [ ] Certified messaging adapters: Slack & WhatsApp (`FR-064`; live workspace/API tests BLOCKED without credentials)
 - [ ] Mobile protocol v3: short-lived pairing codes, device-bound tokens, revocation, separate mic/cam/screen grants (`FR-072`–`FR-074`)
