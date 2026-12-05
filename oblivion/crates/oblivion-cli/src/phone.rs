@@ -24,6 +24,22 @@ pub struct PairingSession {
     pub expires_at: DateTime<Utc>,
 }
 
+/// Separate consent grants for mobile device sensors (`FR-074`).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeviceMediaGrants {
+    pub mic: bool,
+    pub cam: bool,
+    pub screen: bool,
+}
+
+/// Individual media permission kind for mobile protocol v3 (`FR-074`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaGrantKind {
+    Mic,
+    Cam,
+    Screen,
+}
+
 /// A paired phone device authorized to access approvals, chat, and voice.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairedDevice {
@@ -32,6 +48,8 @@ pub struct PairedDevice {
     pub token: String,
     pub paired_at: DateTime<Utc>,
     pub last_seen: DateTime<Utc>,
+    #[serde(default)]
+    pub grants: DeviceMediaGrants,
 }
 
 /// Summary of a paired device without exposing the private session token.
@@ -41,6 +59,8 @@ pub struct PairedDeviceSummary {
     pub name: String,
     pub paired_at: DateTime<Utc>,
     pub last_seen: DateTime<Utc>,
+    #[serde(default)]
+    pub grants: DeviceMediaGrants,
 }
 
 /// High-level phone connection status for desktop and CLI.
@@ -209,6 +229,7 @@ impl PhoneManager {
             token,
             paired_at: now,
             last_seen: now,
+            grants: DeviceMediaGrants::default(),
         };
 
         {
@@ -236,6 +257,51 @@ impl PhoneManager {
         false
     }
 
+    /// Validates an incoming phone session token bound to a specific `device_id` (`FR-073`).
+    pub fn validate_token_for_device(&self, device_id: &str, token: &str) -> bool {
+        if token.trim().is_empty() {
+            return false;
+        }
+        let mut devs = self.devices.lock().unwrap();
+        if let Some(dev) = devs.get_mut(device_id) {
+            if constant_time_eq_slices(dev.token.as_bytes(), token.as_bytes()) {
+                dev.last_seen = Utc::now();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Updates separate mic/cam/screen grants for a paired device (`FR-074`).
+    pub fn set_media_grants(&self, device_id: &str, grants: DeviceMediaGrants) -> bool {
+        let updated = {
+            let mut devs = self.devices.lock().unwrap();
+            if let Some(dev) = devs.get_mut(device_id) {
+                dev.grants = grants;
+                true
+            } else {
+                false
+            }
+        };
+        if updated {
+            self.save_devices();
+        }
+        updated
+    }
+
+    /// Checks whether `device_id` holds an explicit consent grant for `kind` (`FR-074`).
+    pub fn has_media_grant(&self, device_id: &str, kind: MediaGrantKind) -> bool {
+        let devs = self.devices.lock().unwrap();
+        let Some(dev) = devs.get(device_id) else {
+            return false;
+        };
+        match kind {
+            MediaGrantKind::Mic => dev.grants.mic,
+            MediaGrantKind::Cam => dev.grants.cam,
+            MediaGrantKind::Screen => dev.grants.screen,
+        }
+    }
+
     /// Unpairs and revokes access for a specific device ID.
     pub fn unpair_device(&self, device_id: &str) -> bool {
         let removed = {
@@ -258,6 +324,7 @@ impl PhoneManager {
                 name: d.name.clone(),
                 paired_at: d.paired_at,
                 last_seen: d.last_seen,
+                grants: d.grants,
             })
             .collect();
         list.sort_by_key(|d| std::cmp::Reverse(d.last_seen));
@@ -438,5 +505,41 @@ mod tests {
         let ip = PhoneManager::local_ip();
         assert!(!ip.is_empty());
         assert!(ip.contains('.') || ip.contains(':'));
+    }
+
+    #[test]
+    fn test_device_bound_token_and_separate_media_grants() {
+        let dir = tempdir().unwrap();
+        let mgr = PhoneManager::new(Some(dir.path().join("paired_v3.json")));
+
+        let (s1, _, _, _) = mgr.create_pairing("http://127.0.0.1:7878").unwrap();
+        let d1 = mgr.pair_device(&s1.code, "Phone A").unwrap();
+        let (s2, _, _, _) = mgr.create_pairing("http://127.0.0.1:7878").unwrap();
+        let d2 = mgr.pair_device(&s2.code, "Phone B").unwrap();
+
+        // Tokens are strictly device-bound.
+        assert!(mgr.validate_token_for_device(&d1.id, &d1.token));
+        assert!(!mgr.validate_token_for_device(&d2.id, &d1.token));
+
+        // Media grants default to false and are toggled independently.
+        assert!(!mgr.has_media_grant(&d1.id, MediaGrantKind::Mic));
+        assert!(!mgr.has_media_grant(&d1.id, MediaGrantKind::Cam));
+        assert!(!mgr.has_media_grant(&d1.id, MediaGrantKind::Screen));
+
+        assert!(mgr.set_media_grants(
+            &d1.id,
+            DeviceMediaGrants {
+                mic: true,
+                cam: false,
+                screen: true,
+            }
+        ));
+        assert!(mgr.has_media_grant(&d1.id, MediaGrantKind::Mic));
+        assert!(!mgr.has_media_grant(&d1.id, MediaGrantKind::Cam));
+        assert!(mgr.has_media_grant(&d1.id, MediaGrantKind::Screen));
+
+        // Revocation invalidates token immediately.
+        assert!(mgr.unpair_device(&d1.id));
+        assert!(!mgr.validate_token_for_device(&d1.id, &d1.token));
     }
 }
