@@ -7,7 +7,7 @@
 use anyhow::Result;
 use rusqlite::Connection;
 
-pub const CURRENT_VERSION: i64 = 8;
+pub const CURRENT_VERSION: i64 = 9;
 
 pub fn migrate(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
@@ -279,6 +279,18 @@ pub fn migrate(conn: &mut Connection) -> Result<()> {
             END;",
         )?;
         tx.pragma_update(None, "user_version", 8)?;
+    }
+
+    if current_version < 9 {
+        tx.execute_batch(
+            "ALTER TABLE memories ADD COLUMN provenance TEXT NOT NULL DEFAULT 'user_stated';
+             CREATE TABLE IF NOT EXISTS memory_tombstones (
+                text_hash  TEXT PRIMARY KEY,
+                deleted_at TEXT NOT NULL,
+                reason     TEXT NOT NULL
+             );",
+        )?;
+        tx.pragma_update(None, "user_version", 9)?;
     }
 
     tx.commit()?;

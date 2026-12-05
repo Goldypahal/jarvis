@@ -167,6 +167,7 @@ async fn milestone_v1_offline_answer_from_memory() {
             source_session: Some("session-m3-init".into()),
             project: Some("JarvisCore".into()),
             importance: 5,
+            provenance: "user_stated".into(),
         })
         .unwrap();
     assert!(mem.id > 0);

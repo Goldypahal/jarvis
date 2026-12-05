@@ -142,7 +142,7 @@ Current milestone: **Jarvis v3.0 Phase P0 — Trustworthy foundation** · Branch
 - [x] Orchestration enhancements: bounded parallel step execution, evidence-driven plan revision, delegation inspection/cancel (`FR-013`, `FR-015`, `FR-018`, `FR-019`) — 2026-12-05, roadmap/v3-p1, cargo test -p oblivion-workflows: 11 passed (1/1 workflow_parallel); test_orchestration_enhancements: 2 passed; test_plan_postconditions: 3 passed; clippy: 0 warnings; pytest: 115 passed
 - [x] Provider health probes, circuit breakers, cost caps, capability-based routing trace (`FR-047`, `FR-050`, `FR-051`) — 2026-12-05, roadmap/v3-p1, cargo test -p oblivion-providers: 15 passed (2/2 test_router_resilience); clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
 - [x] `oblivion-connectors` crate: integrity-verified manifests, revocable least-privilege scopes, SDK + conformance test suite, install/update/rollback (`FR-061`–`FR-063`, `FR-067`, `FR-068`) — 2026-12-05, roadmap/v3-p1, cargo test -p oblivion-connectors: 2 passed (connector_conformance); clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
-- [ ] Memory provenance labels, non-resurrection after compaction/delete, secret-redacting compaction, read-only trace replay (`FR-040`–`FR-044`, `FR-078`–`FR-080`)
+- [x] Memory provenance labels, non-resurrection after compaction/delete, secret-redacting compaction, read-only trace replay (`FR-040`–`FR-044`, `FR-078`–`FR-080`) — 2026-12-05, roadmap/v3-p1, cargo test -p oblivion-store: 47 passed (2/2 test_memory_provenance_and_compaction); trace::tests: 8 passed; clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
 
 ### Phase P2 — Reach and UX
 - [ ] Channel adapter SDK & inbound untrusted pairing/allowlist enforcement (`FR-065`, `FR-066`)
