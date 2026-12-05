@@ -6,6 +6,8 @@ use oblivion_tools::Shell;
 
 /// Project instruction files, checked in this order (SRS FR-50).
 pub const INSTRUCTION_FILES: [&str; 3] = ["OBLIVION.md", "AGENTS.md", "CLAUDE.md"];
+/// Per-agent persona and user context files (`JR-CORE-005`).
+pub const IDENTITY_FILES: [&str; 2] = ["SOUL.md", "USER.md"];
 const MAX_INSTRUCTION_CHARS: usize = 20_000;
 
 /// Spoken reply instructions for voice mode.
@@ -78,6 +80,15 @@ How to work
     if let Some((name, text)) = project_instructions(root) {
         p.push_str(&format!("\n\nProject instructions from {name}:\n<project_instructions>\n{text}\n</project_instructions>"));
     }
+
+    for (name, text) in identity_instructions(root) {
+        let truncated = if text.chars().count() > 2000 {
+            text.chars().take(2000).collect::<String>() + "\n[truncated]"
+        } else {
+            text
+        };
+        p.push_str(&format!("\n\nAgent context ({name}):\n{truncated}"));
+    }
     p
 }
 
@@ -116,7 +127,29 @@ Instructions:
         };
         p.push_str(&format!("\n\nProject instructions ({name}):\n{truncated}"));
     }
+
+    for (name, text) in identity_instructions(root) {
+        let truncated = if text.chars().count() > 2000 {
+            text.chars().take(2000).collect::<String>() + "\n[truncated]"
+        } else {
+            text
+        };
+        p.push_str(&format!("\n\nAgent context ({name}):\n{truncated}"));
+    }
     p
+}
+
+/// Reads optional `SOUL.md` and `USER.md` context files from `root` (`JR-CORE-005`).
+pub fn identity_instructions(root: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for name in IDENTITY_FILES {
+        if let Ok(text) = std::fs::read_to_string(root.join(name)) {
+            if !text.trim().is_empty() {
+                out.push((name.to_string(), text));
+            }
+        }
+    }
+    out
 }
 
 /// Find and read project instructions from the workspace root (e.g. AGENTS.md, OBLIVION.md).
@@ -156,6 +189,18 @@ mod tests {
         assert!(p.contains("cargo test"));
         assert!(p.contains("2026-11-13"));
         assert!(p.contains("- pdf: read PDFs"));
+    }
+
+    #[test]
+    fn includes_soul_and_user_md() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("SOUL.md"), "Be concise and evidence-first.").unwrap();
+        std::fs::write(d.path().join("USER.md"), "Preferred language: Rust.").unwrap();
+        let p = build(d.path(), Shell::PowerShell, "2026-12-05", &[]);
+        assert!(p.contains("Agent context (SOUL.md)"));
+        assert!(p.contains("evidence-first"));
+        assert!(p.contains("Agent context (USER.md)"));
+        assert!(p.contains("Preferred language: Rust."));
     }
 
     #[test]

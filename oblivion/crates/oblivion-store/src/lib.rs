@@ -1736,6 +1736,35 @@ fn bytes_to_vector(b: &[u8]) -> Vec<f32> {
         .collect()
 }
 
+impl Store {
+    /// Creates a branched copy of `source_id` up to `up_to_message_idx` (inclusive) (`JR-CORE-004`).
+    pub fn branch_session(
+        &self,
+        source_id: &str,
+        new_id: &str,
+        up_to_message_idx: Option<usize>,
+    ) -> Result<Session> {
+        let src = self.load_session(source_id)?;
+        let messages = match up_to_message_idx {
+            Some(idx) => {
+                let end = (idx + 1).min(src.messages.len());
+                src.messages[..end].to_vec()
+            }
+            None => src.messages,
+        };
+        let branched = Session {
+            id: new_id.to_string(),
+            created: chrono::Local::now().to_rfc3339(),
+            workspace: src.workspace,
+            messages,
+            untrusted_content: src.untrusted_content,
+            untrusted_sources: src.untrusted_sources,
+        };
+        self.save(&branched)?;
+        Ok(branched)
+    }
+}
+
 impl SessionStore for Store {
     fn save(&self, s: &Session) -> Result<()> {
         let title: String = s
