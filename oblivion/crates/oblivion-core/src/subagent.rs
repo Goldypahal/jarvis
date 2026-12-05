@@ -73,6 +73,109 @@ pub struct DelegationResult {
     pub timed_out: bool,
 }
 
+/// Execution status of a tracked subagent delegation (`FR-019`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationStatus {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+    TimedOut,
+}
+
+/// Inspectable metadata for an active or finished subagent delegation (`FR-019`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DelegationRecord {
+    pub id: String,
+    pub goal: String,
+    pub parent_run_id: Option<String>,
+    pub status: DelegationStatus,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+struct DelegationEntry {
+    record: DelegationRecord,
+    cancel_flag: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Thread-safe registry for inspecting and cancelling active subagent delegations (`FR-019`).
+#[derive(Default, Clone)]
+pub struct DelegationRegistry {
+    inner: Arc<std::sync::Mutex<std::collections::HashMap<String, DelegationEntry>>>,
+}
+
+impl DelegationRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(
+        &self,
+        id: impl Into<String>,
+        goal: impl Into<String>,
+        parent_run_id: Option<&str>,
+    ) -> Arc<std::sync::atomic::AtomicBool> {
+        let id = id.into();
+        let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let record = DelegationRecord {
+            id: id.clone(),
+            goal: goal.into(),
+            parent_run_id: parent_run_id.map(ToString::to_string),
+            status: DelegationStatus::Running,
+            started_at: chrono::Utc::now().to_rfc3339(),
+            finished_at: None,
+        };
+        self.inner.lock().unwrap().insert(
+            id,
+            DelegationEntry {
+                record,
+                cancel_flag: cancel_flag.clone(),
+            },
+        );
+        cancel_flag
+    }
+
+    pub fn inspect(&self, id: &str) -> Option<DelegationRecord> {
+        self.inner.lock().unwrap().get(id).map(|e| e.record.clone())
+    }
+
+    pub fn list(&self) -> Vec<DelegationRecord> {
+        self.inner
+            .lock()
+            .unwrap()
+            .values()
+            .map(|e| e.record.clone())
+            .collect()
+    }
+
+    pub fn cancel(&self, id: &str) -> bool {
+        let mut guard = self.inner.lock().unwrap();
+        if let Some(entry) = guard.get_mut(id) {
+            entry
+                .cancel_flag
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if entry.record.status == DelegationStatus::Running {
+                entry.record.status = DelegationStatus::Cancelled;
+                entry.record.finished_at = Some(chrono::Utc::now().to_rfc3339());
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn complete(&self, id: &str, status: DelegationStatus) {
+        let mut guard = self.inner.lock().unwrap();
+        if let Some(entry) = guard.get_mut(id) {
+            if entry.record.status == DelegationStatus::Running {
+                entry.record.status = status;
+                entry.record.finished_at = Some(chrono::Utc::now().to_rfc3339());
+            }
+        }
+    }
+}
+
 /// Validates subagent text output against a JSON object schema with `required` fields (`FR-016`).
 pub fn validate_output_against_schema(output: &str, schema: &Value) -> Result<Value, String> {
     let trimmed = output.trim();

@@ -88,6 +88,7 @@ async fn fabricated_model_claim_is_rejected_by_postcondition_verification() {
         postconditions: vec![Postcondition::FileExists {
             path: "output.txt".into(),
         }],
+        revisions: Vec::new(),
     });
 
     let mut noop = |_e| {};
@@ -162,6 +163,7 @@ async fn satisfied_postconditions_allow_completed_state() {
             },
             Postcondition::NonEmptyAnswer,
         ],
+        revisions: Vec::new(),
     });
 
     let mut noop = |_e| {};

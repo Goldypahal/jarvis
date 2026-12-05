@@ -867,6 +867,171 @@ impl WorkflowEngine {
             .get_run(run_id)?
             .with_context(|| format!("missing run {run_id}"))
     }
+
+    /// Executes ready DAG steps in bounded parallel batches of size `max_concurrency.max(1)` (`FR-013`, `FR-015`).
+    pub fn execute_run_parallel<F, C>(
+        store: &WorkflowStore,
+        def: &WorkflowDefinition,
+        run_id: &str,
+        max_concurrency: usize,
+        exec_step: F,
+        mut compensate_step: C,
+    ) -> Result<WorkflowRun>
+    where
+        F: Fn(&WorkflowStep, u32) -> std::result::Result<Value, String> + Sync,
+        C: FnMut(&WorkflowStep, Option<&Value>) -> std::result::Result<(), String>,
+    {
+        def.validate()?;
+        let limit = max_concurrency.max(1);
+        store.update_run_state(run_id, WorkflowRunState::Running, None, None)?;
+
+        let step_defs: HashMap<&str, &WorkflowStep> =
+            def.steps.iter().map(|s| (s.id.as_str(), s)).collect();
+        let mut step_runs: HashMap<String, StepRun> = store
+            .list_step_runs(run_id)?
+            .into_iter()
+            .map(|sr| (sr.step_id.clone(), sr))
+            .collect();
+
+        let mut completed: HashSet<String> = HashSet::new();
+        let mut completed_order: Vec<String> = Vec::new();
+        let mut last_output: Option<Value> = None;
+
+        for (id, sr) in &step_runs {
+            if sr.state == StepRunState::Completed {
+                completed.insert(id.clone());
+                completed_order.push(id.clone());
+                last_output = sr.output.clone();
+            }
+        }
+
+        while completed.len() < def.steps.len() {
+            let ready: Vec<&WorkflowStep> = def.ready_steps(&completed);
+            if ready.is_empty() {
+                anyhow::bail!("workflow stalled with incomplete steps");
+            }
+
+            for chunk in ready.chunks(limit) {
+                for s in chunk {
+                    let sr = step_runs.get_mut(&s.id).unwrap();
+                    if s.requires_approval && sr.state != StepRunState::Approved {
+                        sr.state = StepRunState::WaitingApproval;
+                        store.update_step_run(sr)?;
+                        store.update_run_state(
+                            run_id,
+                            WorkflowRunState::WaitingApproval,
+                            None,
+                            None,
+                        )?;
+                        return store
+                            .get_run(run_id)?
+                            .with_context(|| format!("missing run {run_id}"));
+                    }
+                }
+
+                let exec_ref = &exec_step;
+                let mut batch_results: Vec<(String, std::result::Result<Value, String>, u32)> =
+                    Vec::with_capacity(chunk.len());
+
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(chunk.len());
+                    for &s in chunk {
+                        let sr = &step_runs[&s.id];
+                        let idem_key = sr.idempotency_key.clone();
+                        handles.push(scope.spawn(move || {
+                            if let Ok(Some(cached)) = store.get_idempotent_output(&idem_key) {
+                                return (s.id.clone(), Ok(cached), sr.attempt.max(1));
+                            }
+                            let max_attempts = s.retry.max_attempts.max(1);
+                            let mut err_last = String::new();
+                            for attempt in 1..=max_attempts {
+                                match exec_ref(s, attempt) {
+                                    Ok(val) => return (s.id.clone(), Ok(val), attempt),
+                                    Err(e) => {
+                                        err_last = e;
+                                        if attempt < max_attempts {
+                                            let d = s.retry.backoff_ms(attempt, &idem_key).min(50);
+                                            if d > 0 {
+                                                std::thread::sleep(
+                                                    std::time::Duration::from_millis(d),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            (s.id.clone(), Err(err_last), max_attempts)
+                        }));
+                    }
+                    for h in handles {
+                        batch_results.push(h.join().unwrap());
+                    }
+                });
+
+                let mut failed_err: Option<String> = None;
+                for (step_id, res, attempts) in batch_results {
+                    let sr = step_runs.get_mut(&step_id).unwrap();
+                    sr.attempt = attempts;
+                    sr.finished_at = Some(Utc::now().to_rfc3339());
+                    match res {
+                        Ok(val) => {
+                            store.record_idempotent_output(
+                                &sr.idempotency_key,
+                                run_id,
+                                &step_id,
+                                &val,
+                            )?;
+                            sr.state = StepRunState::Completed;
+                            sr.output = Some(val.clone());
+                            sr.error = None;
+                            store.update_step_run(sr)?;
+                            completed.insert(step_id.clone());
+                            completed_order.push(step_id);
+                            last_output = Some(val);
+                        }
+                        Err(e) => {
+                            sr.state = StepRunState::Failed;
+                            sr.error = Some(e.clone());
+                            store.update_step_run(sr)?;
+                            if failed_err.is_none() {
+                                failed_err = Some(e);
+                            }
+                        }
+                    }
+                }
+
+                if let Some(err) = failed_err {
+                    let mut any_compensated = false;
+                    for done_id in completed_order.iter().rev() {
+                        let done_def = step_defs[done_id.as_str()];
+                        if done_def.compensate_action.is_some() {
+                            let done_sr = step_runs.get_mut(done_id).unwrap();
+                            compensate_step(done_def, done_sr.output.as_ref()).map_err(|e| {
+                                anyhow::anyhow!("compensation failed for {done_id}: {e}")
+                            })?;
+                            done_sr.state = StepRunState::Compensated;
+                            store.update_step_run(done_sr)?;
+                            any_compensated = true;
+                        }
+                    }
+                    let final_state = if any_compensated {
+                        WorkflowRunState::Compensated
+                    } else {
+                        WorkflowRunState::Failed
+                    };
+                    store.update_run_state(run_id, final_state, None, Some(err))?;
+                    return store
+                        .get_run(run_id)?
+                        .with_context(|| format!("missing run {run_id}"));
+                }
+            }
+        }
+
+        store.update_run_state(run_id, WorkflowRunState::Completed, last_output, None)?;
+        store
+            .get_run(run_id)?
+            .with_context(|| format!("missing run {run_id}"))
+    }
 }
 
 /// Parsed 5-field cron schedule (`min hour dom month dow`) with DST-safe helpers (`FR-056`).
