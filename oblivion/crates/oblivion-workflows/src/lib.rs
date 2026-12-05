@@ -26,6 +26,46 @@ pub enum WorkflowError {
     CycleDetected,
 }
 
+/// Retry policy with bounded exponential backoff and deterministic jitter (`FR-054`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryPolicy {
+    pub max_attempts: u32,
+    pub base_delay_ms: u64,
+    pub max_delay_ms: u64,
+    pub jitter_ms: u64,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_attempts: 1,
+            base_delay_ms: 100,
+            max_delay_ms: 5_000,
+            jitter_ms: 25,
+        }
+    }
+}
+
+impl RetryPolicy {
+    /// Computes bounded exponential backoff in milliseconds for 1-indexed `attempt`.
+    pub fn backoff_ms(&self, attempt: u32, seed: &str) -> u64 {
+        let exp = attempt.saturating_sub(1).min(16);
+        let base = self.base_delay_ms.saturating_mul(1u64 << exp);
+        let jitter = if self.jitter_ms == 0 {
+            0
+        } else {
+            let mut hash: u64 = 14695981039346656037;
+            for b in seed.as_bytes() {
+                hash ^= *b as u64;
+                hash = hash.wrapping_mul(1099511628211);
+            }
+            hash ^= attempt as u64;
+            hash % (self.jitter_ms + 1)
+        };
+        base.saturating_add(jitter).min(self.max_delay_ms)
+    }
+}
+
 /// Static definition of a single step inside a workflow DAG.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowStep {
@@ -38,6 +78,10 @@ pub struct WorkflowStep {
     pub timeout_secs: Option<u64>,
     #[serde(default)]
     pub requires_approval: bool,
+    #[serde(default)]
+    pub retry: RetryPolicy,
+    #[serde(default)]
+    pub compensate_action: Option<String>,
 }
 
 /// Versioned workflow DAG definition.
@@ -331,6 +375,13 @@ impl WorkflowStore {
                 started_at      TEXT,
                 finished_at     TEXT,
                 PRIMARY KEY (run_id, step_id)
+            );
+            CREATE TABLE IF NOT EXISTS idempotency_ledger (
+                idempotency_key TEXT PRIMARY KEY,
+                run_id          TEXT NOT NULL,
+                step_id         TEXT NOT NULL,
+                output_json     TEXT NOT NULL,
+                created_at      TEXT NOT NULL
             );",
         )?;
         Ok(())
@@ -589,5 +640,181 @@ impl WorkflowStore {
             anyhow::bail!("step run not found: {}:{}", step.run_id, step.step_id);
         }
         Ok(())
+    }
+
+    /// Looks up a previously committed idempotent step output.
+    pub fn get_idempotent_output(&self, idempotency_key: &str) -> Result<Option<Value>> {
+        let conn = self.conn.lock().unwrap();
+        let row: Option<String> = conn
+            .query_row(
+                "SELECT output_json FROM idempotency_ledger WHERE idempotency_key = ?1",
+                params![idempotency_key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match row {
+            Some(json) => Ok(Some(serde_json::from_str(&json)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Atomically records an idempotent step output so retries/resumes never duplicate side effects.
+    pub fn record_idempotent_output(
+        &self,
+        idempotency_key: &str,
+        run_id: &str,
+        step_id: &str,
+        output: &Value,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let output_json = serde_json::to_string(output)?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO idempotency_ledger
+                (idempotency_key, run_id, step_id, output_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![idempotency_key, run_id, step_id, output_json, now],
+        )?;
+        Ok(())
+    }
+}
+
+/// Durable workflow execution engine with retry backoff, idempotency, checkpoint resume,
+/// and reverse-order compensation (`FR-011`, `FR-054`, `FR-059`, `NFR-007`).
+pub struct WorkflowEngine;
+
+impl WorkflowEngine {
+    /// Executes (or resumes) `run_id` according to `def` using `exec_step` and `compensate_step`.
+    pub fn execute_run<F, C>(
+        store: &WorkflowStore,
+        def: &WorkflowDefinition,
+        run_id: &str,
+        mut exec_step: F,
+        mut compensate_step: C,
+    ) -> Result<WorkflowRun>
+    where
+        F: FnMut(&WorkflowStep, u32) -> std::result::Result<Value, String>,
+        C: FnMut(&WorkflowStep, Option<&Value>) -> std::result::Result<(), String>,
+    {
+        let order = def.topological_order()?;
+        store.update_run_state(run_id, WorkflowRunState::Running, None, None)?;
+
+        let step_defs: HashMap<&str, &WorkflowStep> =
+            def.steps.iter().map(|s| (s.id.as_str(), s)).collect();
+        let mut step_runs: HashMap<String, StepRun> = store
+            .list_step_runs(run_id)?
+            .into_iter()
+            .map(|sr| (sr.step_id.clone(), sr))
+            .collect();
+
+        let mut completed_order: Vec<String> = Vec::new();
+        for step_id in &order {
+            if let Some(sr) = step_runs.get(step_id) {
+                if sr.state == StepRunState::Completed {
+                    completed_order.push(step_id.clone());
+                }
+            }
+        }
+
+        let mut last_output: Option<Value> = None;
+        for step_id in &order {
+            let step_def = step_defs[step_id.as_str()];
+            let sr = step_runs
+                .get_mut(step_id)
+                .with_context(|| format!("missing step run for {step_id}"))?;
+
+            if sr.state == StepRunState::Completed {
+                last_output = sr.output.clone();
+                continue;
+            }
+
+            if let Some(cached) = store.get_idempotent_output(&sr.idempotency_key)? {
+                sr.state = StepRunState::Completed;
+                sr.output = Some(cached.clone());
+                sr.finished_at = Some(Utc::now().to_rfc3339());
+                store.update_step_run(sr)?;
+                completed_order.push(step_id.clone());
+                last_output = Some(cached);
+                continue;
+            }
+
+            let max_attempts = step_def.retry.max_attempts.max(1);
+            let mut succeeded = false;
+            let mut final_err = None;
+            sr.started_at = Some(Utc::now().to_rfc3339());
+
+            for attempt in 1..=max_attempts {
+                sr.state = StepRunState::Running;
+                sr.attempt = attempt;
+                store.update_step_run(sr)?;
+
+                match exec_step(step_def, attempt) {
+                    Ok(output) => {
+                        store.record_idempotent_output(
+                            &sr.idempotency_key,
+                            run_id,
+                            step_id,
+                            &output,
+                        )?;
+                        sr.state = StepRunState::Completed;
+                        sr.output = Some(output.clone());
+                        sr.error = None;
+                        sr.finished_at = Some(Utc::now().to_rfc3339());
+                        store.update_step_run(sr)?;
+                        completed_order.push(step_id.clone());
+                        last_output = Some(output);
+                        succeeded = true;
+                        break;
+                    }
+                    Err(err) => {
+                        final_err = Some(err.clone());
+                        sr.error = Some(err);
+                        if attempt < max_attempts {
+                            let delay_ms = step_def.retry.backoff_ms(attempt, &sr.idempotency_key);
+                            if delay_ms > 0 {
+                                std::thread::sleep(std::time::Duration::from_millis(
+                                    delay_ms.min(50),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !succeeded {
+                sr.state = StepRunState::Failed;
+                sr.finished_at = Some(Utc::now().to_rfc3339());
+                store.update_step_run(sr)?;
+
+                let mut any_compensated = false;
+                for done_id in completed_order.iter().rev() {
+                    let done_def = step_defs[done_id.as_str()];
+                    if done_def.compensate_action.is_some() {
+                        let done_sr = step_runs.get_mut(done_id).unwrap();
+                        compensate_step(done_def, done_sr.output.as_ref()).map_err(|e| {
+                            anyhow::anyhow!("compensation failed for {done_id}: {e}")
+                        })?;
+                        done_sr.state = StepRunState::Compensated;
+                        store.update_step_run(done_sr)?;
+                        any_compensated = true;
+                    }
+                }
+
+                let final_state = if any_compensated {
+                    WorkflowRunState::Compensated
+                } else {
+                    WorkflowRunState::Failed
+                };
+                store.update_run_state(run_id, final_state, None, final_err)?;
+                return store
+                    .get_run(run_id)?
+                    .with_context(|| format!("missing run {run_id}"));
+            }
+        }
+
+        store.update_run_state(run_id, WorkflowRunState::Completed, last_output, None)?;
+        store
+            .get_run(run_id)?
+            .with_context(|| format!("missing run {run_id}"))
     }
 }

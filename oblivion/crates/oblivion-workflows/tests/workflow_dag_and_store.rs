@@ -15,6 +15,8 @@ fn step(id: &str, deps: &[&str]) -> WorkflowStep {
         depends_on: deps.iter().map(|s| (*s).to_string()).collect(),
         timeout_secs: Some(30),
         requires_approval: false,
+        retry: Default::default(),
+        compensate_action: None,
     }
 }
 
