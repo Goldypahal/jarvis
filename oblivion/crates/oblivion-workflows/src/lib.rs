@@ -5,10 +5,11 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, Timelike, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 /// Errors returned during workflow DAG validation.
@@ -250,6 +251,7 @@ pub enum StepRunState {
     Pending,
     Running,
     WaitingApproval,
+    Approved,
     Completed,
     Failed,
     Skipped,
@@ -262,6 +264,7 @@ impl StepRunState {
             Self::Pending => "pending",
             Self::Running => "running",
             Self::WaitingApproval => "waiting_approval",
+            Self::Approved => "approved",
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Skipped => "skipped",
@@ -274,6 +277,7 @@ impl StepRunState {
             "pending" => Ok(Self::Pending),
             "running" => Ok(Self::Running),
             "waiting_approval" => Ok(Self::WaitingApproval),
+            "approved" => Ok(Self::Approved),
             "completed" => Ok(Self::Completed),
             "failed" => Ok(Self::Failed),
             "skipped" => Ok(Self::Skipped),
@@ -382,6 +386,12 @@ impl WorkflowStore {
                 step_id         TEXT NOT NULL,
                 output_json     TEXT NOT NULL,
                 created_at      TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS webhook_replay_guard (
+                webhook_id  TEXT NOT NULL,
+                delivery_id TEXT NOT NULL,
+                received_ts INTEGER NOT NULL,
+                PRIMARY KEY (webhook_id, delivery_id)
             );",
         )?;
         Ok(())
@@ -677,6 +687,22 @@ impl WorkflowStore {
         )?;
         Ok(())
     }
+
+    /// Records a webhook delivery ID if unseen; returns `false` if it is a replay.
+    pub fn record_webhook_delivery(
+        &self,
+        webhook_id: &str,
+        delivery_id: &str,
+        received_ts: i64,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO webhook_replay_guard (webhook_id, delivery_id, received_ts)
+             VALUES (?1, ?2, ?3)",
+            params![webhook_id, delivery_id, received_ts],
+        )?;
+        Ok(inserted > 0)
+    }
 }
 
 /// Durable workflow execution engine with retry backoff, idempotency, checkpoint resume,
@@ -684,6 +710,21 @@ impl WorkflowStore {
 pub struct WorkflowEngine;
 
 impl WorkflowEngine {
+    /// Marks an awaiting step as `Approved` so `execute_run` can resume past the gate (`FR-055`).
+    pub fn approve_step(store: &WorkflowStore, run_id: &str, step_id: &str) -> Result<()> {
+        let mut steps = store.list_step_runs(run_id)?;
+        let sr = steps
+            .iter_mut()
+            .find(|s| s.step_id == step_id)
+            .with_context(|| format!("step run not found: {run_id}:{step_id}"))?;
+        if sr.state != StepRunState::WaitingApproval {
+            anyhow::bail!("step {run_id}:{step_id} is not waiting for approval");
+        }
+        sr.state = StepRunState::Approved;
+        store.update_step_run(sr)?;
+        Ok(())
+    }
+
     /// Executes (or resumes) `run_id` according to `def` using `exec_step` and `compensate_step`.
     pub fn execute_run<F, C>(
         store: &WorkflowStore,
@@ -726,6 +767,15 @@ impl WorkflowEngine {
             if sr.state == StepRunState::Completed {
                 last_output = sr.output.clone();
                 continue;
+            }
+
+            if step_def.requires_approval && sr.state != StepRunState::Approved {
+                sr.state = StepRunState::WaitingApproval;
+                store.update_step_run(sr)?;
+                store.update_run_state(run_id, WorkflowRunState::WaitingApproval, None, None)?;
+                return store
+                    .get_run(run_id)?
+                    .with_context(|| format!("missing run {run_id}"));
             }
 
             if let Some(cached) = store.get_idempotent_output(&sr.idempotency_key)? {
@@ -816,5 +866,266 @@ impl WorkflowEngine {
         store
             .get_run(run_id)?
             .with_context(|| format!("missing run {run_id}"))
+    }
+}
+
+/// Parsed 5-field cron schedule (`min hour dom month dow`) with DST-safe helpers (`FR-056`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CronSchedule {
+    minutes: Vec<u32>,
+    hours: Vec<u32>,
+    days_of_month: Vec<u32>,
+    months: Vec<u32>,
+    days_of_week: Vec<u32>,
+}
+
+impl CronSchedule {
+    /// Parses a standard 5-field cron expression (`*`, `*/n`, `a-b`, `a,b`).
+    pub fn parse(expr: &str) -> Result<Self> {
+        let parts: Vec<&str> = expr.split_whitespace().collect();
+        if parts.len() != 5 {
+            anyhow::bail!("cron expression must have 5 fields, got {}", parts.len());
+        }
+        Ok(Self {
+            minutes: Self::parse_field(parts[0], 0, 59)?,
+            hours: Self::parse_field(parts[1], 0, 23)?,
+            days_of_month: Self::parse_field(parts[2], 1, 31)?,
+            months: Self::parse_field(parts[3], 1, 12)?,
+            days_of_week: Self::parse_field(parts[4], 0, 6)?,
+        })
+    }
+
+    fn parse_field(field: &str, min: u32, max: u32) -> Result<Vec<u32>> {
+        let mut values = Vec::new();
+        for part in field.split(',') {
+            if part == "*" {
+                values.extend(min..=max);
+            } else if let Some(step_str) = part.strip_prefix("*/") {
+                let step: u32 = step_str.parse()?;
+                if step == 0 {
+                    anyhow::bail!("cron step cannot be 0");
+                }
+                let mut v = min;
+                while v <= max {
+                    values.push(v);
+                    v += step;
+                }
+            } else if let Some((a, b)) = part.split_once('-') {
+                let start: u32 = a.parse()?;
+                let end: u32 = b.parse()?;
+                if start < min || end > max || start > end {
+                    anyhow::bail!("invalid cron range: {part}");
+                }
+                values.extend(start..=end);
+            } else {
+                let v: u32 = part.parse()?;
+                if v < min || v > max {
+                    anyhow::bail!("cron value {v} out of range {min}..={max}");
+                }
+                values.push(v);
+            }
+        }
+        values.sort_unstable();
+        values.dedup();
+        Ok(values)
+    }
+
+    /// Finds the next matching UTC instant strictly after `after`.
+    pub fn next_after(&self, after: DateTime<Utc>) -> Result<DateTime<Utc>> {
+        let mut candidate = after
+            .with_second(0)
+            .and_then(|d| d.with_nanosecond(0))
+            .unwrap_or(after)
+            + ChronoDuration::minutes(1);
+
+        // Search up to 366 days ahead (527,040 minutes).
+        for _ in 0..527_040 {
+            let dow = candidate.weekday().num_days_from_sunday();
+            if self.months.contains(&candidate.month())
+                && self.days_of_month.contains(&candidate.day())
+                && self.days_of_week.contains(&dow)
+                && self.hours.contains(&candidate.hour())
+                && self.minutes.contains(&candidate.minute())
+            {
+                return Ok(candidate);
+            }
+            candidate += ChronoDuration::minutes(1);
+        }
+        anyhow::bail!("no matching cron instant within 366 days")
+    }
+
+    /// Adjusts a scheduled local time that falls inside a DST spring-forward gap to the start
+    /// of the next valid hour rather than dropping the job.
+    pub fn resolve_dst_spring_forward(
+        scheduled: DateTime<Utc>,
+        in_spring_forward_gap: bool,
+    ) -> DateTime<Utc> {
+        if in_spring_forward_gap {
+            scheduled
+                .with_minute(0)
+                .and_then(|d| d.with_second(0))
+                .and_then(|d| d.with_nanosecond(0))
+                .unwrap_or(scheduled)
+                + ChronoDuration::hours(1)
+        } else {
+            scheduled
+        }
+    }
+}
+
+/// Computes `HMAC-SHA256(secret, "{timestamp}.{body}")` as lowercase hex (`FR-057`).
+pub fn compute_hmac_sha256_hex(secret: &[u8], timestamp: i64, body: &[u8]) -> String {
+    let mut key = [0u8; 64];
+    if secret.len() > 64 {
+        let digest = Sha256::digest(secret);
+        key[..32].copy_from_slice(&digest);
+    } else {
+        key[..secret.len()].copy_from_slice(secret);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= key[i];
+        opad[i] ^= key[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(timestamp.to_string().as_bytes());
+    inner.update(b".");
+    inner.update(body);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    let mac = outer.finalize();
+
+    let mut hex = String::with_capacity(64);
+    for b in mac {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+/// Validates webhook timestamp window, constant-time HMAC-SHA256 signature, and replay guard.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_and_record_webhook(
+    store: &WorkflowStore,
+    webhook_id: &str,
+    delivery_id: &str,
+    timestamp: i64,
+    body: &[u8],
+    secret: &[u8],
+    provided_signature_hex: &str,
+    max_skew_secs: i64,
+) -> Result<()> {
+    let now = Utc::now().timestamp();
+    if (now - timestamp).abs() > max_skew_secs {
+        anyhow::bail!("webhook timestamp outside allowed replay window");
+    }
+    let expected = compute_hmac_sha256_hex(secret, timestamp, body);
+    if expected.len() != provided_signature_hex.len() {
+        anyhow::bail!("invalid webhook signature");
+    }
+    let mut diff = 0u8;
+    for (a, b) in expected.bytes().zip(provided_signature_hex.bytes()) {
+        diff |= a ^ b;
+    }
+    if diff != 0 {
+        anyhow::bail!("invalid webhook signature");
+    }
+    if !store.record_webhook_delivery(webhook_id, delivery_id, timestamp)? {
+        anyhow::bail!("replayed webhook delivery_id: {delivery_id}");
+    }
+    Ok(())
+}
+
+/// Structured preview of a workflow before activation (`FR-058`, `FR-060`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowPreview {
+    pub workflow_id: String,
+    pub steps: Vec<String>,
+    pub approval_steps: Vec<String>,
+    pub summary: String,
+}
+
+impl WorkflowPreview {
+    /// Builds a deterministic preview of execution order and approval gates.
+    pub fn from_definition(def: &WorkflowDefinition) -> Self {
+        let order = def.topological_order().unwrap_or_default();
+        let step_map: HashMap<&str, &WorkflowStep> =
+            def.steps.iter().map(|s| (s.id.as_str(), s)).collect();
+        let mut approval_steps = Vec::new();
+        let mut lines = Vec::new();
+        for (idx, id) in order.iter().enumerate() {
+            if let Some(s) = step_map.get(id.as_str()) {
+                let gate = if s.requires_approval {
+                    approval_steps.push(s.id.clone());
+                    " [approval required]"
+                } else {
+                    ""
+                };
+                lines.push(format!("{}. {}{}", idx + 1, s.name, gate));
+            }
+        }
+        Self {
+            workflow_id: def.id.clone(),
+            steps: order,
+            approval_steps,
+            summary: lines.join("\n"),
+        }
+    }
+}
+
+impl WorkflowDefinition {
+    /// Parses a numbered natural-language specification into a linear `WorkflowDefinition`
+    /// for preview before activation (`FR-058`).
+    pub fn from_natural_language(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        spec: &str,
+    ) -> Result<Self> {
+        let mut steps = Vec::new();
+        let mut prev_id: Option<String> = None;
+        for line in spec.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let cleaned = trimmed
+                .trim_start_matches(|c: char| {
+                    c.is_ascii_digit() || c == '.' || c == '-' || c == ' '
+                })
+                .trim();
+            if cleaned.is_empty() {
+                continue;
+            }
+            let requires_approval = cleaned.to_ascii_lowercase().contains("[approval]")
+                || cleaned.to_ascii_lowercase().contains("requires approval");
+            let step_name = cleaned
+                .replace("[approval]", "")
+                .replace("[APPROVAL]", "")
+                .trim()
+                .to_string();
+            let step_id = format!("step_{}", steps.len() + 1);
+            let deps = prev_id.iter().cloned().collect();
+            prev_id = Some(step_id.clone());
+            steps.push(WorkflowStep {
+                id: step_id,
+                name: step_name.clone(),
+                action: "nl_step".to_string(),
+                params: serde_json::json!({ "instruction": step_name }),
+                depends_on: deps,
+                timeout_secs: Some(60),
+                requires_approval,
+                retry: RetryPolicy::default(),
+                compensate_action: None,
+            });
+        }
+        let def = Self::new(id, 1, name, "Generated from natural language spec", steps);
+        def.validate()?;
+        Ok(def)
     }
 }
