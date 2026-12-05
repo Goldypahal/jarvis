@@ -1,6 +1,8 @@
 //! Integrity-verified connector manifests, revocable least-privilege scopes,
 //! SDK conformance suite, and install/update/rollback lifecycle (`FR-061`–`FR-063`, `FR-067`, `FR-068`).
 
+pub mod channels;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
