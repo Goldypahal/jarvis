@@ -21,6 +21,6 @@ zip = { version = "9.8.1", default-features = false, features = ["deflate"] }
 lopdf = "0.47.0"
 sha2 = "0.10"
 walkdir = "2.5"
+tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true

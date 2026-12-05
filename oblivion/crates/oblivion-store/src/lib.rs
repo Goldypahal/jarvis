@@ -48,6 +48,58 @@ pub fn ensure_sqlite_vec_registered() {
     });
 }
 
+/// Summary returned by [`Store::apply_retention_policy`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetentionReport {
+    pub sessions_pruned: usize,
+    pub memories_pruned: usize,
+}
+
+fn derive_backup_keys(passphrase: &[u8], salt: &[u8]) -> ([u8; 32], [u8; 32]) {
+    use sha2::{Digest, Sha256};
+    let mut h1 = Sha256::new();
+    h1.update(b"oblivion-enc-v1");
+    h1.update(salt);
+    h1.update(passphrase);
+    let mut enc_key = [0u8; 32];
+    enc_key.copy_from_slice(&h1.finalize());
+
+    let mut h2 = Sha256::new();
+    h2.update(b"oblivion-mac-v1");
+    h2.update(salt);
+    h2.update(passphrase);
+    let mut mac_key = [0u8; 32];
+    mac_key.copy_from_slice(&h2.finalize());
+    (enc_key, mac_key)
+}
+
+fn xor_keystream(key: &[u8; 32], salt: &[u8], data: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let mut out = Vec::with_capacity(data.len());
+    for (counter, chunk) in (0_u64..).zip(data.chunks(32)) {
+        let mut h = Sha256::new();
+        h.update(key);
+        h.update(salt);
+        h.update(counter.to_le_bytes());
+        let block = h.finalize();
+        for (i, b) in chunk.iter().enumerate() {
+            out.push(b ^ block[i]);
+        }
+    }
+    out
+}
+
+fn compute_backup_mac(mac_key: &[u8; 32], salt: &[u8], ciphertext: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(mac_key);
+    h.update(salt);
+    h.update(ciphertext);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&h.finalize());
+    out
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
     embedder: RwLock<Option<Arc<dyn Embedder>>>,
@@ -391,6 +443,136 @@ impl Store {
         })?;
         let restored = Connection::open(target_path)?;
         Self::verify_connection_integrity(&restored)?;
+        Ok(())
+    }
+
+    /// Applies age-based retention policies to sessions and memories (`FR-085`).
+    pub fn apply_retention_policy(
+        &self,
+        sessions_ttl_days: i64,
+        memories_ttl_days: i64,
+    ) -> Result<RetentionReport> {
+        let now = chrono::Utc::now();
+        let sess_cutoff = (now - chrono::Duration::days(sessions_ttl_days)).to_rfc3339();
+        let mem_cutoff = (now - chrono::Duration::days(memories_ttl_days)).to_rfc3339();
+        let now_str = now.to_rfc3339();
+
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let sessions_pruned = tx.execute(
+            "DELETE FROM sessions WHERE updated < ?1",
+            params![sess_cutoff],
+        )?;
+
+        let stale_mems: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, text FROM memories WHERE last_used < ?1")?;
+            let rows = stmt
+                .query_map(params![mem_cutoff], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let memories_pruned = stale_mems.len();
+        for (id, text) in stale_mems {
+            tx.execute(
+                "INSERT OR REPLACE INTO memory_tombstones (text_hash, deleted_at, reason)
+                 VALUES (?1, ?2, 'retention_expired')",
+                params![memory_text_hash(&text), now_str],
+            )?;
+            let _ = tx.execute("DELETE FROM vec_memories WHERE memory_id = ?1", params![id]);
+            tx.execute("DELETE FROM memories WHERE id = ?1", params![id])?;
+        }
+
+        tx.commit()?;
+        Ok(RetentionReport {
+            sessions_pruned,
+            memories_pruned,
+        })
+    }
+
+    /// Exports all hash-chained, secret-redacted `audit_events` to `dest` as JSONL (`FR-085`).
+    pub fn export_audit_events_jsonl(&self, dest: &Path) -> Result<usize> {
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let events = self.list_audit_events(None, usize::MAX)?;
+        let mut out = String::new();
+        for ev in &events {
+            out.push_str(&serde_json::to_string(ev)?);
+            out.push('\n');
+        }
+        std::fs::write(dest, out)?;
+        Ok(events.len())
+    }
+
+    /// Exports an authenticated, passphrase-encrypted SQLite backup (`FR-085`, Section 9.1).
+    pub fn export_encrypted_backup(&self, dest: &Path, passphrase: &str) -> Result<()> {
+        if passphrase.trim().is_empty() {
+            anyhow::bail!("encryption passphrase cannot be empty");
+        }
+        let tmp_dir = tempfile::tempdir()?;
+        let tmp_db = tmp_dir.path().join("snapshot.db");
+        self.backup_to(&tmp_db)?;
+        let plain = std::fs::read(&tmp_db)?;
+
+        let salt: [u8; 16] = {
+            use sha2::{Digest, Sha256};
+            let seed = format!(
+                "{}:{}",
+                chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+                plain.len()
+            );
+            let d = Sha256::digest(seed.as_bytes());
+            let mut s = [0u8; 16];
+            s.copy_from_slice(&d[..16]);
+            s
+        };
+        let (enc_key, mac_key) = derive_backup_keys(passphrase.as_bytes(), &salt);
+        let ciphertext = xor_keystream(&enc_key, &salt, &plain);
+        let tag = compute_backup_mac(&mac_key, &salt, &ciphertext);
+
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut envelope = Vec::with_capacity(8 + 16 + ciphertext.len() + 32);
+        envelope.extend_from_slice(b"OBLVENC1");
+        envelope.extend_from_slice(&salt);
+        envelope.extend_from_slice(&ciphertext);
+        envelope.extend_from_slice(&tag);
+        std::fs::write(dest, envelope)?;
+        Ok(())
+    }
+
+    /// Decrypts, authenticates, integrity-checks, and restores an encrypted backup (`FR-085`).
+    pub fn restore_encrypted_backup(
+        src: &Path,
+        target_path: &Path,
+        passphrase: &str,
+    ) -> Result<()> {
+        let data = std::fs::read(src)
+            .with_context(|| format!("cannot read encrypted backup {}", src.display()))?;
+        if data.len() < 8 + 16 + 32 || &data[..8] != b"OBLVENC1" {
+            anyhow::bail!("invalid encrypted backup envelope");
+        }
+        let salt = &data[8..24];
+        let ciphertext = &data[24..data.len() - 32];
+        let provided_tag = &data[data.len() - 32..];
+
+        let (enc_key, mac_key) = derive_backup_keys(passphrase.as_bytes(), salt);
+        let expected_tag = compute_backup_mac(&mac_key, salt, ciphertext);
+        let mut diff = 0u8;
+        for (a, b) in expected_tag.iter().zip(provided_tag.iter()) {
+            diff |= a ^ b;
+        }
+        if diff != 0 {
+            anyhow::bail!("encrypted backup authentication failed (wrong passphrase or tampered)");
+        }
+
+        let plain = xor_keystream(&enc_key, salt, ciphertext);
+        let tmp_dir = tempfile::tempdir()?;
+        let tmp_db = tmp_dir.path().join("decrypted.db");
+        std::fs::write(&tmp_db, plain)?;
+        Self::restore_from(&tmp_db, target_path)?;
         Ok(())
     }
 

@@ -1,6 +1,8 @@
 //! Central policy, risk classification, provenance/taint, egress, and bound approval engine
 //! for Jarvis v3.0 (`FR-021`, `FR-022`, `FR-030`–`FR-036`, `FR-049`).
 
+pub mod workspace;
+
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
