@@ -136,7 +136,7 @@ Current milestone: **Jarvis v3.0 Phase P0 — Trustworthy foundation** · Branch
 - [x] Pre-migration automatic SQLite backup, integrity check & restore drill; P0 milestone security & regression verification (`FR-088`, `NFR-017`, `NFR-020`) — 2026-12-03, roadmap/v3-p0, cargo test --workspace: 370 passed (including 2/2 test_backup_restore); clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed; evals --check-only: 100/100 valid
 
 ### Phase P1 — Competitive core
-- [ ] `oblivion-workflows` crate: durable `WorkflowDefinition`, `WorkflowRun`, `StepRun`, DAG validation, persisted state (`FR-052`, `FR-053`)
+- [x] `oblivion-workflows` crate: durable `WorkflowDefinition`, `WorkflowRun`, `StepRun`, DAG validation, persisted state (`FR-052`, `FR-053`) — 2026-12-05, roadmap/v3-p1, cargo test -p oblivion-workflows: 3 passed; clippy: 0 warnings; cargo fmt: clean; pytest: 115 passed
 - [ ] Workflow reliability: bounded exponential backoff + jitter, idempotency keys (zero duplicate side effects), crash/restart checkpoint resume, compensation/rollback (`FR-011`, `FR-054`, `FR-059`, `NFR-007`)
 - [ ] Workflow approvals & triggers: pause/resume on approval queue, timezone-aware DST-safe cron, webhook HMAC/replay validation, NL workflow preview before activation (`FR-055`–`FR-058`, `FR-060`)
 - [ ] Orchestration enhancements: bounded parallel step execution, evidence-driven plan revision, delegation inspection/cancel (`FR-013`, `FR-015`, `FR-018`, `FR-019`)
