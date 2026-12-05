@@ -12,6 +12,7 @@
 
 mod bundled;
 mod install;
+pub mod scanner;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -363,10 +363,118 @@ async fn v1_capabilities() -> impl IntoResponse {
                 "audit_ledger": true,
                 "mobile_v3_media_grants": true,
                 "evidence_distinction": true,
-                "wcag_aa_landmarks": true
+                "wcag_aa_landmarks": true,
+                "openai_compat_v1": true
             }
         })),
     )
+}
+
+#[derive(Deserialize)]
+struct OpenAiChatMessage {
+    role: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+struct OpenAiChatRequest {
+    model: Option<String>,
+    messages: Vec<OpenAiChatMessage>,
+    #[serde(default)]
+    stream: bool,
+}
+
+/// OpenAI-compatible `GET /v1/models` endpoint (Master SRS 5.11).
+async fn openai_v1_models(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(resp) = st.check_v1_access(&headers, &q) {
+        return resp;
+    }
+    let client = st.ollama_client();
+    let status = client.check_status().await;
+    let models = if status.running {
+        client.list_models().await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let data: Vec<serde_json::Value> = models
+        .into_iter()
+        .map(|m| {
+            serde_json::json!({
+                "id": m.name,
+                "object": "model",
+                "owned_by": "local"
+            })
+        })
+        .collect();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "object": "list",
+            "data": data
+        })),
+    )
+        .into_response()
+}
+
+/// OpenAI-compatible `POST /v1/chat/completions` endpoint (Master SRS 5.11).
+/// Dispatches the user prompt onto the active runtime turn queue; SSE streaming on this
+/// compatibility route is explicitly unsupported (use `/api/v1/events`).
+async fn openai_v1_chat_completions(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+    Json(body): Json<OpenAiChatRequest>,
+) -> Response {
+    if let Some(resp) = st.check_v1_access(&headers, &q) {
+        return resp;
+    }
+    if body.stream {
+        return v1_error(
+            StatusCode::NOT_IMPLEMENTED,
+            GatewayErrorCode::UnsupportedCapability,
+            "Streaming is not supported on /v1/chat/completions.",
+            "Subscribe to GET /api/v1/events for live SSE streaming.",
+        );
+    }
+    let prompt = body
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user" && !m.content.trim().is_empty())
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
+    if prompt.trim().is_empty() {
+        return v1_error(
+            StatusCode::BAD_REQUEST,
+            GatewayErrorCode::Validation,
+            "OpenAI chat completion request must contain at least one non-empty user message.",
+            "Provide a user message in 'messages' and retry.",
+        );
+    }
+    if st.controls.busy() {
+        return v1_error(
+            StatusCode::CONFLICT,
+            GatewayErrorCode::Conflict,
+            "A turn is already in progress on this session.",
+            "Wait for TurnEnd or cancel the active turn.",
+        );
+    }
+    st.controls.send(prompt);
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "id": format!("chatcmpl-{}", chrono::Utc::now().timestamp_millis()),
+            "object": "chat.completion",
+            "model": body.model.unwrap_or_else(|| "default".to_string()),
+            "status": "queued",
+            "choices": []
+        })),
+    )
+        .into_response()
 }
 
 async fn v1_status(
@@ -750,6 +858,8 @@ pub fn router(state: WebState) -> Router {
         // Versioned /api/v1 control plane (FR-001, FR-006, FR-081, FR-086)
         .route("/api/v1/health", get(v1_health))
         .route("/api/v1/capabilities", get(v1_capabilities))
+        .route("/v1/models", get(openai_v1_models))
+        .route("/v1/chat/completions", post(openai_v1_chat_completions))
         .route("/api/v1/status", get(v1_status))
         .route("/api/v1/auth/lock", post(v1_auth_lock))
         .route("/api/v1/auth/unlock", post(v1_auth_unlock))
@@ -7895,6 +8005,23 @@ mod live {
         let cap_body: serde_json::Value = cap.json().await.unwrap();
         assert_eq!(cap_body["api_version"], "v1");
         assert_eq!(cap_body["capabilities"]["evidence_distinction"], true);
+
+        // 1c. OpenAI-compatible /v1/models requires auth and returns list object when authorized
+        let oai_unauth = client
+            .get(format!("{base}/v1/models"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(oai_unauth.status(), StatusCode::UNAUTHORIZED);
+        let oai_models = client
+            .get(format!("{base}/v1/models"))
+            .header("x-oblivion-token", token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(oai_models.status(), StatusCode::OK);
+        let oai_body: serde_json::Value = oai_models.json().await.unwrap();
+        assert_eq!(oai_body["object"], "list");
 
         // 2. Unsupported API version returns structured error envelope
         let old = client
