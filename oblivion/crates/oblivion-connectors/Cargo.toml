@@ -1,0 +1,17 @@
+[package]
+name = "oblivion-connectors"
+description = "Integrity-verified connector manifests, revocable scopes, SDK, and lifecycle for Oblivion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile.workspace = true
