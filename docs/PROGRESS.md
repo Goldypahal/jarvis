@@ -152,7 +152,7 @@ Current milestone: **Jarvis v3.0 Phase P0 — Trustworthy foundation** · Branch
 - [x] Unified desktop v3 control center, capability negotiation, UI evidence vs model text distinction, WCAG 2.2 AA audit (`FR-082`, `FR-083`, `NFR-011`, `NFR-012`) — 2026-12-05, roadmap/v3-p2, /api/v1/capabilities verified in test_v1_gateway_health_lock_version_and_turn_conflict; node --check: clean; pytest: 116 passed (including test_v3_desktop_accessibility.py); clippy: 0 warnings
 
 ### Phase P3 — Business edition
-- [ ] Multi-user workspace RBAC (`Owner`, `Admin`, `Operator`, `Developer`, `Viewer`), policy profiles, isolated agent profiles (`FR-002`, `FR-005`, `FR-035`)
+- [x] Multi-user workspace RBAC (`Owner`, `Admin`, `Operator`, `Developer`, `Viewer`), policy profiles, isolated agent profiles (`FR-002`, `FR-005`, `FR-035`) — 2026-12-05, roadmap/v3-p3, cargo test -p oblivion-policy: 7 passed (1/1 workspace_rbac); clippy: 0 warnings; cargo fmt: clean
 - [ ] Admin control surface, retention policies, encrypted backup/restore, audit exports (`FR-085`, Section 9.1)
 
 ### Phase P4 — Ecosystem, Benchmark & GA
