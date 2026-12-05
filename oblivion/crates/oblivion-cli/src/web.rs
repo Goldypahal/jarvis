@@ -5267,6 +5267,7 @@ mod live {
             source_session: None,
             project: None,
             importance: 4,
+            provenance: "user_stated".into(),
         });
 
         // Create a test file in dir

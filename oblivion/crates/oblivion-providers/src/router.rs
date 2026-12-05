@@ -96,6 +96,32 @@ pub trait UsageLedger: Send + Sync {
 #[error("every model failed:\n{}", .0.join("\n"))]
 pub struct AllFailed(pub Vec<String>);
 
+/// Circuit-breaker state for a provider target (`FR-047`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CircuitState {
+    Closed,
+    Open,
+    HalfOpen,
+}
+
+/// Structured trace entry explaining why a target was selected or skipped (`FR-051`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingTraceEntry {
+    pub target: String,
+    pub outcome: String,
+    pub reason: String,
+}
+
+/// Snapshot returned by [`Router::probe_health`] (`FR-047`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderHealthProbe {
+    pub label: String,
+    pub circuit: CircuitState,
+    pub consecutive_failures: u32,
+    pub cooling_down: bool,
+}
+
 /// One row of `/models` output.
 #[derive(Debug, Clone)]
 pub struct TargetStatus {
@@ -107,13 +133,16 @@ pub struct TargetStatus {
     pub checked: Option<String>,
 }
 
-/// Cooldowns, shared by every router made with [`Router::share`] so parallel
-/// sub-agents do not all hammer a provider that just said "slow down".
+/// Cooldowns, circuit breakers, cost spend, and routing traces shared by [`Router::share`].
 #[derive(Default)]
 struct Health {
     cooldown_until: HashMap<String, Instant>,
     /// Targets whose current cooldown came from a rate limit (worth waiting for).
     rate_limited: HashMap<String, Instant>,
+    consecutive_failures: HashMap<String, u32>,
+    circuit_open_until: HashMap<String, Instant>,
+    spent_usd: f64,
+    last_trace: Vec<RoutingTraceEntry>,
 }
 
 pub struct Router {
@@ -124,6 +153,9 @@ pub struct Router {
     /// Longest single wait when every model is rate-limited; longer waits fail the request.
     max_wait: Duration,
     ledger: Option<Arc<dyn UsageLedger>>,
+    circuit_failure_threshold: u32,
+    circuit_open_duration: Duration,
+    cost_cap_usd: Option<f64>,
 }
 
 impl Router {
@@ -135,7 +167,75 @@ impl Router {
             default_cooldown: Duration::from_secs(60),
             max_wait: Duration::from_secs(65),
             ledger: None,
+            circuit_failure_threshold: 3,
+            circuit_open_duration: Duration::from_secs(60),
+            cost_cap_usd: None,
         }
+    }
+
+    pub fn with_circuit_breaker(mut self, failure_threshold: u32, open_duration: Duration) -> Self {
+        self.circuit_failure_threshold = failure_threshold.max(1);
+        self.circuit_open_duration = open_duration;
+        self
+    }
+
+    pub fn with_cost_cap(mut self, max_cost_usd: f64) -> Self {
+        self.cost_cap_usd = Some(max_cost_usd.max(0.0));
+        self
+    }
+
+    pub fn record_spend(&self, usd: f64) {
+        self.health.lock().unwrap().spent_usd += usd.max(0.0);
+    }
+
+    pub fn clear_cooldown(&self, label: &str) {
+        let mut h = self.health.lock().unwrap();
+        h.cooldown_until.remove(label);
+        h.rate_limited.remove(label);
+    }
+
+    pub fn circuit_state(&self, label: &str) -> CircuitState {
+        let h = self.health.lock().unwrap();
+        if let Some(until) = h.circuit_open_until.get(label) {
+            if *until > Instant::now() {
+                CircuitState::Open
+            } else {
+                CircuitState::HalfOpen
+            }
+        } else {
+            CircuitState::Closed
+        }
+    }
+
+    pub fn last_routing_trace(&self) -> Vec<RoutingTraceEntry> {
+        self.health.lock().unwrap().last_trace.clone()
+    }
+
+    pub fn probe_health(&self) -> Vec<ProviderHealthProbe> {
+        let now = Instant::now();
+        let h = self.health.lock().unwrap();
+        self.targets
+            .iter()
+            .map(|t| {
+                let label = t.label();
+                let circuit = match h.circuit_open_until.get(&label) {
+                    Some(until) if *until > now => CircuitState::Open,
+                    Some(_) => CircuitState::HalfOpen,
+                    None => CircuitState::Closed,
+                };
+                let cooling_down = h
+                    .cooldown_until
+                    .get(&label)
+                    .map(|u| *u > now)
+                    .unwrap_or(false);
+                ProviderHealthProbe {
+                    consecutive_failures: *h.consecutive_failures.get(&label).unwrap_or(&0),
+                    circuit,
+                    cooling_down,
+                    label,
+                }
+            })
+            .collect()
     }
 
     pub fn with_max_wait(mut self, d: Duration) -> Self {
@@ -158,6 +258,9 @@ impl Router {
             default_cooldown: self.default_cooldown,
             max_wait: self.max_wait,
             ledger: self.ledger.clone(),
+            circuit_failure_threshold: self.circuit_failure_threshold,
+            circuit_open_duration: self.circuit_open_duration,
+            cost_cap_usd: self.cost_cap_usd,
         }
     }
 
@@ -322,37 +425,83 @@ impl Router {
         on_event: &mut (dyn FnMut(StreamEvent) + Send),
     ) -> Result<Completion, AllFailed> {
         let mut failures = Vec::new();
+        let mut trace = Vec::new();
         let now = Instant::now();
         let size = estimate_tokens(messages, tools);
+
+        if let Some(cap) = self.cost_cap_usd {
+            let spent = self.health.lock().unwrap().spent_usd;
+            if spent >= cap {
+                let msg = format!("cost cap reached (${spent:.4} >= ${cap:.4})");
+                trace.push(RoutingTraceEntry {
+                    target: "router".into(),
+                    outcome: "blocked".into(),
+                    reason: msg.clone(),
+                });
+                self.health.lock().unwrap().last_trace = trace;
+                failures.push(format!("  {msg}"));
+                return Err(AllFailed(failures));
+            }
+        }
+
         let targets = self.targets.clone();
         for target in &targets {
             let label = target.label();
-            let cooling = self
-                .health
-                .lock()
-                .unwrap()
-                .cooldown_until
-                .get(&label)
-                .copied();
+            let (cooling, circuit_open_until) = {
+                let h = self.health.lock().unwrap();
+                (
+                    h.cooldown_until.get(&label).copied(),
+                    h.circuit_open_until.get(&label).copied(),
+                )
+            };
+            if let Some(until) = circuit_open_until {
+                if until > now {
+                    let secs = until.duration_since(now).as_secs();
+                    let reason = format!("circuit open ({secs}s left)");
+                    trace.push(RoutingTraceEntry {
+                        target: label.clone(),
+                        outcome: "skipped".into(),
+                        reason: reason.clone(),
+                    });
+                    failures.push(format!("  {label}: {reason}"));
+                    continue;
+                }
+            }
             if let Some(until) = cooling {
                 if until > now {
                     let secs = until.duration_since(now).as_secs();
-                    failures.push(format!("  {label}: cooling down ({secs}s left)"));
+                    let reason = format!("cooling down ({secs}s left)");
+                    trace.push(RoutingTraceEntry {
+                        target: label.clone(),
+                        outcome: "skipped".into(),
+                        reason: reason.clone(),
+                    });
+                    failures.push(format!("  {label}: {reason}"));
                     continue;
                 }
             }
             if let Some(max) = target.max_input_tokens {
                 if size > max as usize {
-                    failures.push(format!(
-                        "  {label}: request too large (~{size} tokens, limit {max})"
-                    ));
+                    let reason = format!("request too large (~{size} tokens, limit {max})");
+                    trace.push(RoutingTraceEntry {
+                        target: label.clone(),
+                        outcome: "skipped".into(),
+                        reason: reason.clone(),
+                    });
+                    failures.push(format!("  {label}: {reason}"));
                     continue;
                 }
             }
             if let (Some(limit), Some(ledger)) = (target.requests_per_day, &self.ledger) {
                 let used = ledger.requests_today(&label);
                 if used >= limit as u64 {
-                    failures.push(format!("  {label}: daily limit reached ({used}/{limit})"));
+                    let reason = format!("daily limit reached ({used}/{limit})");
+                    trace.push(RoutingTraceEntry {
+                        target: label.clone(),
+                        outcome: "skipped".into(),
+                        reason: reason.clone(),
+                    });
+                    failures.push(format!("  {label}: {reason}"));
                     continue;
                 }
             }
@@ -366,6 +515,14 @@ impl Router {
                         let mut h = self.health.lock().unwrap();
                         h.cooldown_until.remove(&label);
                         h.rate_limited.remove(&label);
+                        h.consecutive_failures.remove(&label);
+                        h.circuit_open_until.remove(&label);
+                        trace.push(RoutingTraceEntry {
+                            target: label.clone(),
+                            outcome: "selected".into(),
+                            reason: "completed".into(),
+                        });
+                        h.last_trace = trace;
                     }
                     if let Some(l) = &self.ledger {
                         l.record(&label, c.usage.as_ref());
@@ -388,6 +545,7 @@ impl Router {
                         }
                         ProviderError::BadRequest { .. } | ProviderError::Protocol(_) => None,
                     };
+                    let reason = err.to_string();
                     {
                         let mut h = self.health.lock().unwrap();
                         if let Some(d) = cool {
@@ -399,8 +557,21 @@ impl Router {
                         } else {
                             h.rate_limited.remove(&label);
                         }
+                        let count = {
+                            let entry = h.consecutive_failures.entry(label.clone()).or_insert(0);
+                            *entry += 1;
+                            *entry
+                        };
+                        if count >= self.circuit_failure_threshold {
+                            h.circuit_open_until
+                                .insert(label.clone(), Instant::now() + self.circuit_open_duration);
+                        }
                     }
-                    let reason = err.to_string();
+                    trace.push(RoutingTraceEntry {
+                        target: label.clone(),
+                        outcome: "failed".into(),
+                        reason: reason.clone(),
+                    });
                     on_event(StreamEvent::Fallback {
                         from: label.clone(),
                         reason: reason.clone(),
@@ -409,6 +580,7 @@ impl Router {
                 }
             }
         }
+        self.health.lock().unwrap().last_trace = trace;
         Err(AllFailed(failures))
     }
 }

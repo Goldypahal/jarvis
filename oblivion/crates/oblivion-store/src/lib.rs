@@ -253,6 +253,18 @@ fn sanitize_fts5_or_query(query: &str) -> String {
     terms.join(" OR ")
 }
 
+fn memory_text_hash(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let normalized = text.trim().to_ascii_lowercase();
+    let digest = Sha256::digest(normalized.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
 fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
     Ok(Memory {
         id: r.get(0)?,
@@ -263,6 +275,9 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
         created: r.get(5)?,
         last_used: r.get(6)?,
         importance: r.get::<_, i64>(7)? as u32,
+        provenance: r
+            .get::<_, String>(8)
+            .unwrap_or_else(|_| "user_stated".to_string()),
     })
 }
 
@@ -538,18 +553,36 @@ impl Store {
     /// Add a new long-term memory.
     pub fn add_memory(&self, mem: &NewMemory) -> Result<Memory> {
         let conn = self.conn.lock().unwrap();
+        let text_hash = memory_text_hash(&mem.text);
+        let tombstoned: Option<String> = conn
+            .query_row(
+                "SELECT reason FROM memory_tombstones WHERE text_hash = ?1",
+                params![text_hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(reason) = tombstoned {
+            anyhow::bail!("memory was previously {reason} and cannot be resurrected");
+        }
+
         let now = chrono::Utc::now().to_rfc3339();
         let importance = mem.importance.clamp(1, 5) as i64;
+        let provenance = if mem.provenance.trim().is_empty() {
+            "user_stated".to_string()
+        } else {
+            mem.provenance.clone()
+        };
         conn.execute(
-            "INSERT INTO memories (mem_type, text, source_session, project, created, last_used, importance)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+            "INSERT INTO memories (mem_type, text, source_session, project, created, last_used, importance, provenance)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)",
             params![
                 mem.mem_type,
                 mem.text,
                 mem.source_session,
                 mem.project,
                 now,
-                importance
+                importance,
+                provenance
             ],
         )?;
         let id = conn.last_insert_rowid();
@@ -562,6 +595,7 @@ impl Store {
             created: now.clone(),
             last_used: now,
             importance: mem.importance.clamp(1, 5),
+            provenance,
         })
     }
 
@@ -570,7 +604,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let row = conn
             .query_row(
-                "SELECT id, mem_type, text, source_session, project, created, last_used, importance
+                "SELECT id, mem_type, text, source_session, project, created, last_used, importance, provenance
                  FROM memories WHERE id = ?1",
                 params![id],
                 row_to_memory,
@@ -590,7 +624,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let existing: Option<Memory> = conn
             .query_row(
-                "SELECT id, mem_type, text, source_session, project, created, last_used, importance
+                "SELECT id, mem_type, text, source_session, project, created, last_used, importance, provenance
                  FROM memories WHERE id = ?1",
                 params![id],
                 row_to_memory,
@@ -630,12 +664,86 @@ impl Store {
         Ok(())
     }
 
-    /// Delete a memory by ID. Returns true if a record was removed.
+    /// Delete a memory by ID and record a tombstone to prevent resurrection (`FR-042`).
     pub fn delete_memory(&self, id: i64) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
+        let existing_text: Option<String> = conn
+            .query_row(
+                "SELECT text FROM memories WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(text) = existing_text {
+            let now = chrono::Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT OR REPLACE INTO memory_tombstones (text_hash, deleted_at, reason)
+                 VALUES (?1, ?2, 'deleted')",
+                params![memory_text_hash(&text), now],
+            )?;
+        }
         let _ = conn.execute("DELETE FROM vec_memories WHERE memory_id = ?1", params![id]);
         let affected = conn.execute("DELETE FROM memories WHERE id = ?1", params![id])?;
         Ok(affected > 0)
+    }
+
+    /// Compacts existing memories for `project` into a single secret-redacted summary memory
+    /// and tombstones the compacted sources so they cannot be resurrected (`FR-043`, `FR-044`).
+    pub fn compact_memories(&self, project: Option<&str>, summary_text: &str) -> Result<Memory> {
+        let redacted = oblivion_core::SecretsScanner::new().redact_text(summary_text);
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let rows: Vec<(i64, String)> = match project {
+            Some(p) => {
+                let mut stmt = tx.prepare("SELECT id, text FROM memories WHERE project = ?1")?;
+                let mapped = stmt
+                    .query_map(params![p], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                mapped
+            }
+            None => {
+                let mut stmt = tx.prepare("SELECT id, text FROM memories WHERE project IS NULL")?;
+                let mapped = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                mapped
+            }
+        };
+
+        for (old_id, old_text) in rows {
+            tx.execute(
+                "INSERT OR REPLACE INTO memory_tombstones (text_hash, deleted_at, reason)
+                 VALUES (?1, ?2, 'compacted')",
+                params![memory_text_hash(&old_text), now],
+            )?;
+            let _ = tx.execute(
+                "DELETE FROM vec_memories WHERE memory_id = ?1",
+                params![old_id],
+            );
+            tx.execute("DELETE FROM memories WHERE id = ?1", params![old_id])?;
+        }
+
+        tx.execute(
+            "INSERT INTO memories (mem_type, text, source_session, project, created, last_used, importance, provenance)
+             VALUES ('summary', ?1, NULL, ?2, ?3, ?3, 4, 'compacted')",
+            params![redacted, project, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+
+        Ok(Memory {
+            id,
+            mem_type: "summary".to_string(),
+            text: redacted,
+            source_session: None,
+            project: project.map(ToString::to_string),
+            created: now.clone(),
+            last_used: now,
+            importance: 4,
+            provenance: "compacted".to_string(),
+        })
     }
 
     /// Count total memories matching an optional filter.

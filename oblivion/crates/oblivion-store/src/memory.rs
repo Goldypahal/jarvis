@@ -6,6 +6,10 @@
 
 use serde::{Deserialize, Serialize};
 
+fn default_provenance() -> String {
+    "user_stated".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Memory {
     pub id: i64,
@@ -17,6 +21,8 @@ pub struct Memory {
     pub created: String,
     pub last_used: String,
     pub importance: u32,
+    #[serde(default = "default_provenance")]
+    pub provenance: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -27,6 +33,8 @@ pub struct NewMemory {
     pub source_session: Option<String>,
     pub project: Option<String>,
     pub importance: u32,
+    #[serde(default = "default_provenance")]
+    pub provenance: String,
 }
 
 impl NewMemory {
@@ -37,7 +45,13 @@ impl NewMemory {
             source_session: None,
             project: None,
             importance: importance.clamp(1, 5),
+            provenance: default_provenance(),
         }
+    }
+
+    pub fn with_provenance(mut self, provenance: impl Into<String>) -> Self {
+        self.provenance = provenance.into();
+        self
     }
 
     pub fn with_source_session(mut self, session_id: impl Into<String>) -> Self {

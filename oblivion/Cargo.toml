@@ -8,6 +8,8 @@ members = [
     "crates/oblivion-mcp",
     "crates/oblivion-core",
     "crates/oblivion-store",
+    "crates/oblivion-workflows",
+    "crates/oblivion-connectors",
     "crates/oblivion-cli",
 ]
 

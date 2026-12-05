@@ -36,6 +36,14 @@ pub struct PostconditionReport {
     pub failures: Vec<String>,
 }
 
+/// Evidence-backed revision recorded when an active plan adapts (`FR-018`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanRevision {
+    pub evidence: String,
+    pub reason: String,
+    pub timestamp: String,
+}
+
 /// Inspectable execution plan built for complex multi-step requests (`FR-007`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionPlan {
@@ -43,6 +51,8 @@ pub struct ExecutionPlan {
     pub steps: Vec<PlanStep>,
     pub stop_conditions: Vec<String>,
     pub postconditions: Vec<Postcondition>,
+    #[serde(default)]
+    pub revisions: Vec<PlanRevision>,
 }
 
 impl ExecutionPlan {
@@ -95,7 +105,35 @@ impl ExecutionPlan {
                 "deterministic postconditions verified".into(),
             ],
             postconditions: vec![Postcondition::NonEmptyAnswer],
+            revisions: Vec::new(),
         })
+    }
+
+    /// Revises remaining incomplete steps based on non-empty runtime `evidence` (`FR-018`),
+    /// preserving all already-completed steps.
+    pub fn revise(
+        &mut self,
+        evidence: &str,
+        reason: &str,
+        pending_updates: Vec<PlanStep>,
+    ) -> Result<(), String> {
+        if evidence.trim().is_empty() {
+            return Err("plan revision requires non-empty evidence".into());
+        }
+        if reason.trim().is_empty() {
+            return Err("plan revision requires non-empty reason".into());
+        }
+        self.steps.retain(|s| s.completed);
+        for mut step in pending_updates {
+            step.completed = false;
+            self.steps.push(step);
+        }
+        self.revisions.push(PlanRevision {
+            evidence: evidence.trim().to_string(),
+            reason: reason.trim().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+        });
+        Ok(())
     }
 }
 
