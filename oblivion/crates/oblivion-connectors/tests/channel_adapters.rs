@@ -180,3 +180,40 @@ async fn discord_live_bot_api_get_me_when_token_configured() {
         }
     }
 }
+
+#[tokio::test]
+async fn slack_live_api_auth_test_when_token_configured() {
+    let Ok(token) = std::env::var("SLACK_BOT_TOKEN") else {
+        return;
+    };
+    if token.trim().is_empty() {
+        return;
+    }
+    let slack = SlackAdapter {
+        bot_user_id: String::new(),
+    };
+    let auth = slack
+        .auth_test(&token)
+        .await
+        .expect("Slack auth.test failed");
+    assert_eq!(auth["ok"].as_bool(), Some(true));
+    assert!(auth["user_id"].as_str().is_some());
+
+    if let Ok(channel_id) = std::env::var("SLACK_TEST_CHANNEL_ID") {
+        if !channel_id.trim().is_empty() {
+            let sent = slack
+                .send_message(
+                    &token,
+                    &OutboundMessage {
+                        channel: ChannelKind::Slack,
+                        peer_id: channel_id,
+                        text: "Jarvis Slack live integration smoke test ok".into(),
+                        reply_to: None,
+                    },
+                )
+                .await
+                .expect("Slack chat.postMessage failed");
+            assert_eq!(sent["ok"].as_bool(), Some(true));
+        }
+    }
+}

@@ -392,6 +392,50 @@ impl ChannelAdapter for SlackAdapter {
     }
 }
 
+impl SlackAdapter {
+    /// Calls Slack Web API `auth.test` to verify bot token connectivity (`FR-064`).
+    pub async fn auth_test(&self, bot_token: &str) -> anyhow::Result<Value> {
+        let client = reqwest::Client::new();
+        let resp: Value = client
+            .post("https://slack.com/api/auth.test")
+            .header("Authorization", format!("Bearer {bot_token}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if resp["ok"].as_bool() != Some(true) {
+            anyhow::bail!("Slack auth.test failed: {resp}");
+        }
+        Ok(resp)
+    }
+
+    /// Sends an outbound message via Slack Web API `chat.postMessage` (`FR-064`).
+    pub async fn send_message(
+        &self,
+        bot_token: &str,
+        msg: &OutboundMessage,
+    ) -> anyhow::Result<Value> {
+        let payload = self
+            .format_outbound(msg)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let client = reqwest::Client::new();
+        let resp: Value = client
+            .post("https://slack.com/api/chat.postMessage")
+            .header("Authorization", format!("Bearer {bot_token}"))
+            .json(&payload)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if resp["ok"].as_bool() != Some(true) {
+            anyhow::bail!("Slack chat.postMessage failed: {resp}");
+        }
+        Ok(resp)
+    }
+}
+
 /// WhatsApp Cloud API adapter (`FR-064`).
 pub struct WhatsAppAdapter {
     pub phone_number_id: String,
