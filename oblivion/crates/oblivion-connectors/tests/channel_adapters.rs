@@ -113,3 +113,36 @@ fn slack_and_whatsapp_adapters_parse_inbound_and_format_outbound() {
     assert_eq!(wa_out["messaging_product"], "whatsapp");
     assert_eq!(wa_out["text"]["body"], "pong");
 }
+
+#[tokio::test]
+async fn telegram_live_bot_api_get_me_when_token_configured() {
+    let Ok(token) = std::env::var("TELEGRAM_BOT_TOKEN") else {
+        return;
+    };
+    if token.trim().is_empty() {
+        return;
+    }
+    let tg = TelegramAdapter {
+        bot_username: "goldypahal123bot".into(),
+    };
+    let me = tg.get_me(&token).await.expect("Telegram getMe failed");
+    assert!(me["username"].as_str().is_some());
+
+    if let Ok(chat_id) = std::env::var("TELEGRAM_TEST_CHAT_ID") {
+        if !chat_id.trim().is_empty() {
+            let sent = tg
+                .send_message(
+                    &token,
+                    &OutboundMessage {
+                        channel: ChannelKind::Telegram,
+                        peer_id: chat_id,
+                        text: "Jarvis Telegram live integration smoke test ok".into(),
+                        reply_to: None,
+                    },
+                )
+                .await
+                .expect("Telegram sendMessage failed");
+            assert!(sent["message_id"].as_i64().is_some());
+        }
+    }
+}

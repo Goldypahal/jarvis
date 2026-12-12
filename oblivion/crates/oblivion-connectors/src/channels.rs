@@ -212,6 +212,50 @@ impl ChannelAdapter for TelegramAdapter {
     }
 }
 
+impl TelegramAdapter {
+    /// Calls Telegram Bot API `getMe` to verify token connectivity (`FR-064`).
+    pub async fn get_me(&self, bot_token: &str) -> anyhow::Result<Value> {
+        let client = reqwest::Client::new();
+        let resp: Value = client
+            .get(format!("https://api.telegram.org/bot{bot_token}/getMe"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if resp["ok"].as_bool() != Some(true) {
+            anyhow::bail!("Telegram getMe failed: {resp}");
+        }
+        Ok(resp["result"].clone())
+    }
+
+    /// Sends an outbound message via Telegram Bot API `sendMessage` (`FR-064`).
+    pub async fn send_message(
+        &self,
+        bot_token: &str,
+        msg: &OutboundMessage,
+    ) -> anyhow::Result<Value> {
+        let payload = self
+            .format_outbound(msg)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let client = reqwest::Client::new();
+        let resp: Value = client
+            .post(format!(
+                "https://api.telegram.org/bot{bot_token}/sendMessage"
+            ))
+            .json(&payload)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if resp["ok"].as_bool() != Some(true) {
+            anyhow::bail!("Telegram sendMessage failed: {resp}");
+        }
+        Ok(resp["result"].clone())
+    }
+}
+
 /// Discord Gateway / REST adapter (`FR-064`).
 pub struct DiscordAdapter {
     pub bot_user_id: String,
