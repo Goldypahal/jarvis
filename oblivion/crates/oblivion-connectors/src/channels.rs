@@ -302,6 +302,53 @@ impl ChannelAdapter for DiscordAdapter {
     }
 }
 
+impl DiscordAdapter {
+    /// Calls Discord REST API `/users/@me` to verify bot token connectivity (`FR-064`).
+    pub async fn get_me(&self, bot_token: &str) -> anyhow::Result<Value> {
+        let client = reqwest::Client::new();
+        let resp: Value = client
+            .get("https://discord.com/api/v10/users/@me")
+            .header("Authorization", format!("Bot {bot_token}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if resp["id"].as_str().is_none() {
+            anyhow::bail!("Discord /users/@me missing id: {resp}");
+        }
+        Ok(resp)
+    }
+
+    /// Sends an outbound message via Discord REST API `/channels/{id}/messages` (`FR-064`).
+    pub async fn send_message(
+        &self,
+        bot_token: &str,
+        msg: &OutboundMessage,
+    ) -> anyhow::Result<Value> {
+        let payload = self
+            .format_outbound(msg)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let client = reqwest::Client::new();
+        let resp: Value = client
+            .post(format!(
+                "https://discord.com/api/v10/channels/{}/messages",
+                msg.peer_id
+            ))
+            .header("Authorization", format!("Bot {bot_token}"))
+            .json(&payload)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if resp["id"].as_str().is_none() {
+            anyhow::bail!("Discord send_message failed: {resp}");
+        }
+        Ok(resp)
+    }
+}
+
 /// Slack Events API / Web API adapter (`FR-064`).
 pub struct SlackAdapter {
     pub bot_user_id: String,

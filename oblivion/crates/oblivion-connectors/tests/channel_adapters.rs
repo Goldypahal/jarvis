@@ -146,3 +146,37 @@ async fn telegram_live_bot_api_get_me_when_token_configured() {
         }
     }
 }
+
+#[tokio::test]
+async fn discord_live_bot_api_get_me_when_token_configured() {
+    let Ok(token) = std::env::var("DISCORD_BOT_TOKEN") else {
+        return;
+    };
+    if token.trim().is_empty() {
+        return;
+    }
+    let dc = DiscordAdapter {
+        bot_user_id: String::new(),
+    };
+    let me = dc.get_me(&token).await.expect("Discord /users/@me failed");
+    assert!(me["id"].as_str().is_some());
+    assert!(me["username"].as_str().is_some());
+
+    if let Ok(channel_id) = std::env::var("DISCORD_TEST_CHANNEL_ID") {
+        if !channel_id.trim().is_empty() {
+            let sent = dc
+                .send_message(
+                    &token,
+                    &OutboundMessage {
+                        channel: ChannelKind::Discord,
+                        peer_id: channel_id,
+                        text: "Jarvis Discord live integration smoke test ok".into(),
+                        reply_to: None,
+                    },
+                )
+                .await
+                .expect("Discord send_message failed");
+            assert!(sent["id"].as_str().is_some());
+        }
+    }
+}
