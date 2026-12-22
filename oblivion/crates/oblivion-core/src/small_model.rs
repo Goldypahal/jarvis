@@ -155,6 +155,7 @@ pub fn extract_tool_calls_from_text(content: &str, valid_tools: &[&str]) -> Vec<
                             name: tool.to_string(),
                             arguments: args.to_string(),
                         },
+                        extra_content: None,
                     });
                 }
                 idx = start + args_slice.len() + 2;
@@ -195,6 +196,7 @@ fn parse_tool_json(snippet: &str, valid_tools: &[&str]) -> Option<ToolCall> {
             name: name.to_string(),
             arguments: repaired.to_string(),
         },
+        extra_content: None,
     })
 }
 

@@ -188,6 +188,7 @@ struct PartialCall {
     id: Option<String>,
     name: String,
     arguments: String,
+    extra_content: Option<Value>,
 }
 
 /// Builds one assistant message from SSE chunks.
@@ -237,6 +238,8 @@ struct DeltaToolCall {
     id: Option<String>,
     #[serde(default)]
     function: Option<DeltaFunction>,
+    #[serde(default)]
+    extra_content: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -303,6 +306,9 @@ impl Accumulator {
                             entry.id = Some(id);
                         }
                     }
+                    if let Some(extra) = tc.extra_content {
+                        entry.extra_content = Some(extra);
+                    }
                     if let Some(f) = tc.function {
                         if let Some(name) = f.name {
                             // Most providers send the name once; a few repeat it.
@@ -339,6 +345,7 @@ impl Accumulator {
                         c.arguments
                     },
                 },
+                extra_content: c.extra_content,
             })
             .collect();
         let content = if self.text.is_empty() {

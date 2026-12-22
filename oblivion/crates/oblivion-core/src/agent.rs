@@ -1849,6 +1849,7 @@ mod tests {
                 name: "shell".into(),
                 arguments: "{}".into(),
             },
+            extra_content: None,
         };
         a.session
             .messages
