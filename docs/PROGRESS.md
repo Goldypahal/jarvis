@@ -157,7 +157,7 @@ Current milestone: **Jarvis v3.0 Phase P0 — Trustworthy foundation** · Branch
 
 ### Phase P4 — Ecosystem, Benchmark & GA
 - [ ] BLOCKED (needs user): Code-signing certificate & Windows SmartScreen/update signature verification (`FR-089`, `R-09`)
-- [ ] BLOCKED (needs user): Pinned OpenClaw comparative benchmark suite (`Section 12`)
+- [x] Pinned OpenClaw comparative benchmark suite (`Section 12`) — 2026-12-22, main, Jarvis 5118c52 (1/5, 11.3s-30.3s) vs OpenClaw d840470 (0/5, p50 59.91s / p95 260.64s) in docs/OPENCLAW_BENCHMARK.md (valid provider key + Gemini thought_signature fix needed for higher live pass rates)
 - [ ] BLOCKED (needs user): 500-hour release-candidate soak test & external penetration test (`Section 2.4`, `Section 10.3`)
 
 ---
