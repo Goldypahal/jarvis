@@ -48,8 +48,14 @@ def run_openclaw_task(
     if ws_src.is_dir():
         shutil.copytree(ws_src, work, dirs_exist_ok=True)
     prompt = (task / "prompt.txt").read_text(encoding="utf-8").strip()
+    prompt_file = work / ".openclaw_prompt.txt"
+    prompt_file.write_text(prompt, encoding="utf-8")
 
-    formatted = cmd_template.replace("{prompt}", prompt).replace("{workspace}", str(work))
+    formatted = (
+        cmd_template.replace("{prompt_file}", str(prompt_file))
+        .replace("{prompt}", prompt)
+        .replace("{workspace}", str(work))
+    )
     parts = shlex.split(formatted, posix=False)
 
     t0 = time.monotonic()
