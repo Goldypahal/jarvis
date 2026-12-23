@@ -158,6 +158,7 @@ def run_task(task: pathlib.Path, binary: str, model: str | None, timeout: int, l
     try:
         agent = subprocess.run(
             cmd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",

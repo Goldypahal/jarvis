@@ -1130,7 +1130,7 @@ async fn run() -> Result<()> {
             current_tracer.clone(),
         )
         .await;
-        extract_and_persist_memories(&agent, &store).await;
+        extract_and_persist_memories(&agent, &store, false).await;
         hub.shutdown().await;
         if let Some(b) = &browser {
             b.shutdown().await;
@@ -1203,7 +1203,7 @@ async fn run() -> Result<()> {
         )
         .await;
     }
-    extract_and_persist_memories(&agent, &store).await;
+    extract_and_persist_memories(&agent, &store, !cli.yes).await;
     hub.shutdown().await;
     if let Some(b) = &browser {
         b.shutdown().await;
@@ -1211,7 +1211,11 @@ async fn run() -> Result<()> {
     Ok(())
 }
 
-async fn extract_and_persist_memories(agent: &Agent, store: &Arc<oblivion_store::Store>) {
+async fn extract_and_persist_memories(
+    agent: &Agent,
+    store: &Arc<oblivion_store::Store>,
+    interactive: bool,
+) {
     if agent.memory_auto_extract {
         let proposals = agent.extract_end_of_session_memories().await;
         if !proposals.is_empty() {
@@ -1240,7 +1244,7 @@ async fn extract_and_persist_memories(agent: &Agent, store: &Arc<oblivion_store:
                     println!("  {GREEN}+ {add}{RESET}");
                 }
                 let stdin = std::io::stdin();
-                if stdin.is_terminal() {
+                if interactive && stdin.is_terminal() {
                     print!("Update {filename}? [y/N]: ");
                     let _ = std::io::stdout().flush();
                     let mut ans = String::new();
