@@ -88,7 +88,7 @@ models = ["openai/gpt-oss-120b"]
 name = "gemini"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 api_key_env = "GEMINI_API_KEY"
-models = ["gemini-2.5-flash"]
+models = ["gemini-3.5-flash"]
 
 # Mistral: $10/month free API credit. Keys: https://console.mistral.ai
 [[providers]]
